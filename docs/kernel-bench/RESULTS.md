@@ -645,7 +645,19 @@ Measured limits, synthetic 9b0l at P 620. Each cell gives "largest N that succee
 | A100 80 GB | 2688 ≤ N_max < 2816 | 4352 ≤ N_max < 4608 | not laddered |
 
 - What binds at the top is the confidence-head triangle multiplication (`fpf_trimul_v4`, confidence site): at 2432 for X1+X2 on 24 GB, and at 4608 for the stable variant on the A100. There the trunk already gets through.
-- Real inputs carry P = min(n_detected, N_token, 2000) points. Above 2000 tokens that is up to 2000 points, against the 620 used here. The real-target ladder on the A100 (9ey0 2268, 9nb5 3036, 6n1q 4088, 8ygm 4752, all P 2000) is LEDGER K28.
+- Real inputs carry P = min(n_detected, N_token, 2000) points. Above 2000 tokens that is up to 2000 points, against the 620 used here. The real-target ladder on the A100 is below (LEDGER K28).
+
+Real targets, A100 80 GB, P 2000, seed 101:
+
+| Entry | N_token | V0 | X1–X4 |
+|---|---|---|---|
+| 9ey0 | 2268 | SUCCESS, 67675 MiB, 4870 s | SUCCESS, 42041 MiB, 5006 s |
+| 9nb5 | 3036 | GPU_OOM in the confidence-head TriMul, 80697 MiB | SUCCESS, 51401 MiB, 8457 s |
+| 6n1q | 4088 | not run | SUCCESS, 67403 MiB, 12378 s |
+| 8ygm | 4752 | not run | TIMEOUT at 13800 s without OOM: trunk 9 of 10 cycles, 80133 MiB |
+
+- On real targets V0 has 2268 ≤ N_max < 3036 and X1–X4 has N_max ≥ 4088. 4752 fits only as an estimate: the trunk ran, diffusion and confidence did not.
+- At 9nb5, V0 had 25.76 GiB reserved but unallocated when it failed. X1–X4 sets `expandable_segments`.
 
 ## What it takes to produce numbers
 
