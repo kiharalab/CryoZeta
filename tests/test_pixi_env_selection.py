@@ -1,8 +1,8 @@
 """Which pixi environment do the launch scripts pick on each host?
 
 Each test fakes a host with stub `uname`, `nvidia-smi` and `pixi` commands.
-The `pixi` stub records the `-e` value and fails, so the script stops at its
-first pixi call.
+The `pixi` stub records the `-e` value and `CUDA_VISIBLE_DEVICES`, then
+fails, so the script stops at its first pixi call.
 """
 
 import os
@@ -44,6 +44,7 @@ def _run(tmp_path: Path, host: str, command: list[str], env: dict | None = None)
     )
     _stub(
         bin_dir / "pixi",
+        f'echo "$CUDA_VISIBLE_DEVICES" > "{record}.gpu"\n'
         f'while [ $# -gt 0 ]; do [ "$1" = -e ] && echo "$2" > "{record}"; shift; done\nexit 1\n',
     )
     run_env = {
@@ -58,6 +59,8 @@ def _run(tmp_path: Path, host: str, command: list[str], env: dict | None = None)
         command, cwd=ROOT, env=run_env, capture_output=True, text=True, timeout=60
     )
     chosen = record.read_text().strip() if record.exists() else None
+    gpu_record = tmp_path / "pixi_env.gpu"
+    result.visible_gpus = gpu_record.read_text().strip() if gpu_record.exists() else None
     return chosen, result
 
 
@@ -83,7 +86,7 @@ DEMOS = ["inference_demo.sh", "large_inference_demo.sh"]
     ],
 )
 def test_demo_env(tmp_path, demo, host, request_, expected):
-    args = ["bash", demo, "-g", "0"] + (["-e", request_] if request_ else [])
+    args = ["bash", demo] + (["-e", request_] if request_ else [])
     chosen, result = _run(tmp_path, host, args)
     assert chosen == expected, result.stderr
 
@@ -132,6 +135,15 @@ def test_demo_rejects_old_driver_on_arm64(tmp_path, demo):
 def test_memory_profile_env(tmp_path, script, host, expected):
     chosen, result = _run(tmp_path, host, ["bash", script])
     assert chosen == expected, result.stderr
+    assert result.visible_gpus == "0"
+
+
+@pytest.mark.parametrize(
+    "script", ["scripts/run_memory_profile.sh", "scripts/run_memory_profile_nsys.sh"]
+)
+def test_memory_profile_keeps_cuda_visible_devices(tmp_path, script):
+    _, result = _run(tmp_path, "a6000", ["bash", script], {"CUDA_VISIBLE_DEVICES": "2"})
+    assert result.visible_gpus == "2", result.stderr
 
 
 @pytest.mark.parametrize(
