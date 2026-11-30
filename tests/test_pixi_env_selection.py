@@ -18,6 +18,9 @@ HOSTS = {
     "gh200": ("aarch64", "9.0", "13.0"),
     "a6000": ("x86_64", "8.6", "13.2"),
     "rtx5090": ("x86_64", "12.0", "13.0"),
+    "gh200-old-driver": ("aarch64", "9.0", "12.8"),
+    "arm64-no-driver": ("aarch64", "12.1", "N/A"),
+    "x86-no-driver": ("x86_64", "8.6", "N/A"),
 }
 
 
@@ -41,12 +44,13 @@ def _run(tmp_path: Path, host: str, command: list[str], env: dict | None = None)
     )
     _stub(
         bin_dir / "pixi",
-        f'while [ $# -gt 0 ]; do [ "$1" = -e ] && echo "$2" > {record}; shift; done\nexit 1\n',
+        f'while [ $# -gt 0 ]; do [ "$1" = -e ] && echo "$2" > "{record}"; shift; done\nexit 1\n',
     )
     run_env = {
         k: v
         for k, v in os.environ.items()
-        if k not in ("PIXI_ENV", "PIXI_ENVIRONMENT_NAME", "CRYOZETA_CUDA")
+        if k
+        not in ("PIXI_ENV", "PIXI_ENVIRONMENT_NAME", "CRYOZETA_CUDA", "CUDA_VISIBLE_DEVICES")
     }
     run_env["PATH"] = f"{bin_dir}:{run_env['PATH']}"
     run_env.update(env or {})
@@ -74,6 +78,8 @@ DEMOS = ["inference_demo.sh", "large_inference_demo.sh"]
         ("a6000", "cu13", "cu13"),
         ("a6000", "cu13-arm64", "cu13"),
         ("a6000", "11", "cu11"),
+        ("arm64-no-driver", None, "cu13-arm64"),
+        ("x86-no-driver", None, "default"),
     ],
 )
 def test_demo_env(tmp_path, demo, host, request_, expected):
@@ -101,6 +107,14 @@ def test_demo_rejects_x86_only_env_on_arm64(tmp_path, demo, request_):
     assert chosen is None
     assert result.returncode != 0
     assert "ARM64" in result.stderr
+
+
+@pytest.mark.parametrize("demo", DEMOS)
+def test_demo_rejects_old_driver_on_arm64(tmp_path, demo):
+    chosen, result = _run(tmp_path, "gh200-old-driver", ["bash", demo, "-g", "0"])
+    assert chosen is None
+    assert result.returncode != 0
+    assert "CUDA 13 driver" in result.stderr
 
 
 @pytest.mark.parametrize(

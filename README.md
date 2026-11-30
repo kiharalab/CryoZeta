@@ -122,7 +122,7 @@ pixi run download-assets
 
 ### CUDA Environment Selection
 
-CryoZeta ships three CUDA environments. During demo inference the environment is **auto-detected** from two properties of your system:
+CryoZeta ships three CUDA environments for x86 and one for ARM64. During demo inference the environment is **auto-detected** from two properties of your system:
 
 | Property | How it is read | What it controls |
 |----------|---------------|-----------------|
