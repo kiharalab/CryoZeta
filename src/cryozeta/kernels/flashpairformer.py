@@ -1,7 +1,7 @@
 """Inference adapters for the vendored FlashPairformer kernels."""
 
-from functools import cache
 import logging
+from functools import cache
 
 import torch
 
@@ -15,7 +15,7 @@ def _qualified(tensor):
         and not torch.is_grad_enabled()
         and not torch.compiler.is_compiling()
         and torch.__version__ == "2.15.0+cu132"
-        and torch.cuda.get_device_name(tensor.device) == "NVIDIA RTX A6000"
+        and torch.cuda.get_device_capability(tensor.device)[0] >= 8
     )
 
 

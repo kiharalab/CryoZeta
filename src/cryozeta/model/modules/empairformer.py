@@ -26,6 +26,7 @@ from cryozeta.model.modules.em_module import (
     PointColumnAttentionWithPairBias,
     PointResidueTransition,
     ResidueRowAttentionWithPairBias,
+    transpose_pair_inference,
 )
 from cryozeta.model.modules.primitives import LinearNoBias, Transition
 from cryozeta.model.modules.transformer import AttentionPairBias
@@ -41,6 +42,7 @@ from cryozeta.openfold_local.model.triangular_multiplicative_update import (
     TriangleMultiplicationOutgoing,  # Alg 12 in AF3
 )
 from cryozeta.openfold_local.utils.checkpointing import checkpoint_blocks
+from cryozeta.openfold_local.utils.precision_utils import is_fp16_enabled
 from cryozeta.openfold_local.utils.tensor_utils import add
 
 
@@ -144,26 +146,22 @@ class PairformerBlock(nn.Module):
             (self.tri_att_start, pair_mask),
             (self.tri_att_end, end_mask),
         ):
-            update = triangle_attention(
+            z = triangle_attention.add_residual(
                 z,
                 mask=mask,
                 use_lma=use_lma,
                 inplace_safe=inplace_safe,
                 chunk_size=chunk_size,
+                dropout=None if inplace_safe else self.dropout_row,
             )
-            if inplace_safe:
-                z += update
+            if inplace_safe and not self.training:
+                z = transpose_pair_inference(z)
             else:
-                z = z + self.dropout_row(update)
-            del update
-            z = z.transpose(-2, -3)
-            if inplace_safe:
-                z = z.contiguous()
+                z = z.transpose(-2, -3)
+                if inplace_safe:
+                    z = z.contiguous()
 
-        if inplace_safe:
-            z += self.pair_transition(z)
-        else:
-            z = z + self.pair_transition(z)
+        z = self.pair_transition.add_residual(z, inplace_safe=inplace_safe)
 
         if self.c_s > 0:
             update = self.attention_pair_bias(
@@ -322,6 +320,7 @@ class MSAPairWeightedAveraging(nn.Module):
         self.c = c
         self.n_heads = n_heads
         self.c_z = c_z
+        self.use_triton = False
         # Input projections
         self.layernorm_m = LayerNorm(self.c_m)
         self.linear_no_bias_mv = LinearNoBias(
@@ -341,17 +340,58 @@ class MSAPairWeightedAveraging(nn.Module):
             in_features=self.c * self.n_heads, out_features=self.c_m
         )
 
-    def forward(self, m: torch.Tensor, z: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self, m: torch.Tensor, z: torch.Tensor, *, inplace_safe: bool = False
+    ) -> torch.Tensor:
         """
         Args:
             m (torch.Tensor): msa embedding
                 [...,n_msa_sampled, n_token, c_m]
             z (torch.Tensor): pair embedding
                 [...,n_token, n_token, c_z]
+            inplace_safe: Enable the CUDA inference path.
         Returns:
             torch.Tensor: updated msa embedding
                 [...,n_msa_sampled, n_token, c_m]
         """
+        if (
+            self.use_triton
+            and inplace_safe
+            and not self.training
+            and not torch.is_grad_enabled()
+            and not torch.compiler.is_compiling()
+            and m.is_cuda
+            and z.device == m.device
+            and m.dtype == z.dtype == torch.bfloat16
+            and m.is_contiguous()
+            and z.is_contiguous()
+            and m.ndim == z.ndim == 3
+            and (self.c_m, self.c, self.c_z, self.n_heads) == (64, 8, 128, 8)
+            and 0 < m.shape[0] <= 16384
+            and m.shape[-1] == self.c_m
+            and m.shape[1] <= 16384
+            and z.shape == (m.shape[1], m.shape[1], self.c_z)
+            and z.numel() >= 2**20
+        ):
+            from cryozeta.kernels.triton_msa_weighted_averaging import (
+                msa_pair_weighted_averaging,
+            )
+            from cryozeta.kernels.triton_pair_projection import supports_bf16_fusion
+
+            projections = (
+                self.linear_no_bias_mv,
+                self.linear_no_bias_mg,
+                self.linear_no_bias_z,
+                self.linear_no_bias_out,
+            )
+            if (
+                torch.is_autocast_enabled("cuda")
+                or all(layer.weight.dtype == torch.bfloat16 for layer in projections)
+            ) and supports_bf16_fusion(
+                m, self.layernorm_m, self.layernorm_z, *projections
+            ):
+                return msa_pair_weighted_averaging(m, z, self)
+
         # Input projections
         m = self.layernorm_m(m)  # [...,n_msa_sampled, n_token, c_m]
         v = self.linear_no_bias_mv(m)  # [...,n_msa_sampled, n_token, n_heads * c]
@@ -397,19 +437,24 @@ class MSAStack(nn.Module):
         self.dropout_row = DropoutRowwise(dropout)
         self.transition_m = Transition(c_in=c_m, n=4)
 
-    def forward(self, m: torch.Tensor, z: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self, m: torch.Tensor, z: torch.Tensor, *, inplace_safe: bool = False
+    ) -> torch.Tensor:
         """
         Args:
             m (torch.Tensor): msa embedding
                 [...,n_msa_sampled, n_token, c_m]
             z (torch.Tensor): pair embedding
                 [...,n_token, n_token, c_z]
+            inplace_safe: Enable the CUDA inference path.
 
         Returns:
             torch.Tensor: updated msa embedding
                 [...,n_msa_sampled, n_token, c_m]
         """
-        m = m + self.dropout_row(self.msa_pair_weighted_averaging(m, z))
+        m = m + self.dropout_row(
+            self.msa_pair_weighted_averaging(m, z, inplace_safe=inplace_safe)
+        )
         m = m + self.transition_m(m)
         return m
 
@@ -484,11 +529,20 @@ class MSABlock(nn.Module):
                 [...,n_msa_sampled, n_token, c_m]
                 [...,n_token, n_token, c_z]
         """
-        # Communication
-        z = z + self.outer_product_mean_msa(m)
+        # Matching dtypes preserve the former out-of-place addition's promotion.
+        if (
+            inplace_safe
+            and not self.training
+            and not torch.is_grad_enabled()
+            and m.dtype == z.dtype
+            and not is_fp16_enabled()
+        ):
+            z = self.outer_product_mean_msa(m, residual=z)
+        else:
+            z = z + self.outer_product_mean_msa(m)
         if not self.is_last_block:
             # MSA stack
-            m = self.msa_stack(m, z)
+            m = self.msa_stack(m, z, inplace_safe=inplace_safe)
         # Pair stack
         _, z = self.pair_stack(
             s=None,
@@ -948,24 +1002,11 @@ class EMPairformerBlock(nn.Module):
         if _attn_chunk_size is None:
             _attn_chunk_size = chunk_size
 
-        pz = add(
-            pz,
-            self.inter_update_outgoing(
-                z,
-                p,
-                mask=pair_mask,
-            ),
-            inplace=inplace_safe,
+        pz = self.inter_update_outgoing(
+            z, p, mask=pair_mask, residual=pz, inplace_safe=inplace_safe
         )
-
-        pz = add(
-            pz,
-            self.inter_update_incomming(
-                z,
-                p,
-                mask=pair_mask,
-            ),
-            inplace=inplace_safe,
+        pz = self.inter_update_incomming(
+            z, p, mask=pair_mask, residual=pz, inplace_safe=inplace_safe
         )
         pz = add(
             pz,
@@ -989,30 +1030,22 @@ class EMPairformerBlock(nn.Module):
             ),
             inplace=inplace_safe,
         )
-        pz = add(
-            pz,
-            self.point_resi_transition(
-                pz,
-                mask=None,
-                chunk_size=chunk_size,
-            ),
-            inplace=inplace_safe,
+        pz = self.point_resi_transition.add_residual(
+            pz, chunk_size=chunk_size, inplace_safe=inplace_safe
         )
-        z = add(
-            z,
-            self.outer_row_product_mean(pz),
-            inplace=inplace_safe,
-        )
+        if inplace_safe:
+            z = self.outer_row_product_mean(pz, residual=z)
+        else:
+            z = z + self.outer_row_product_mean(pz)
 
         ### Residue pair update ends
 
         ### Point pair update starts, added by Yuanyuan
         pz = pz.transpose(-2, -3)
-        p = add(
-            p,
-            self.outter_column_product_mean(pz),
-            inplace=inplace_safe,
-        )
+        if inplace_safe:
+            p = self.outter_column_product_mean(pz, residual=p)
+        else:
+            p = p + self.outter_column_product_mean(pz)
         pz = pz.transpose(-2, -3)
         ### Point pair update ends
 
@@ -1042,45 +1075,31 @@ class EMPairformerBlock(nn.Module):
 
         del tmu_update
 
-        z = add(
+        z = self.tri_att_start.add_residual(
             z,
-            self.ps_dropout_row_layer(
-                self.tri_att_start(
-                    z,
-                    mask=pair_mask,
-                    chunk_size=_attn_chunk_size,
-                    use_memory_efficient_kernel=False,
-                    use_lma=use_lma,
-                    inplace_safe=inplace_safe,
-                )
-            ),
-            inplace=inplace_safe,
+            mask=pair_mask,
+            chunk_size=_attn_chunk_size,
+            use_lma=use_lma,
+            inplace_safe=inplace_safe,
+            dropout=self.ps_dropout_row_layer,
+        )
+
+        # Ending attention consumes a strided view on this path. Keep the
+        # reference layout through normalization and projection.
+        z = z.transpose(-2, -3)
+
+        z = self.tri_att_end.add_residual(
+            z,
+            mask=pair_mask.transpose(-1, -2),
+            chunk_size=_attn_chunk_size,
+            use_lma=use_lma,
+            inplace_safe=inplace_safe,
+            dropout=self.ps_dropout_row_layer,
         )
 
         z = z.transpose(-2, -3)
 
-        z = add(
-            z,
-            self.ps_dropout_row_layer(
-                self.tri_att_end(
-                    z,
-                    mask=pair_mask.transpose(-1, -2),
-                    chunk_size=_attn_chunk_size,
-                    use_memory_efficient_kernel=False,
-                    use_lma=use_lma,
-                    inplace_safe=inplace_safe,
-                )
-            ),
-            inplace=inplace_safe,
-        )
-
-        z = z.transpose(-2, -3)
-
-        z = add(
-            z,
-            self.pair_transition(z),
-            inplace=inplace_safe,
-        )
+        z = self.pair_transition.add_residual(z, inplace_safe=inplace_safe)
 
         if self.c_s > 0:
             s = s + self.attention_pair_bias(

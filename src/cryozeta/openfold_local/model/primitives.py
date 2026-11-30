@@ -600,6 +600,7 @@ class Attention(nn.Module):
 
             o = try_k2b(q, k, v, biases[1], biases[0])
             if o is not None:
+                del q, k, v
                 return self._wrap_up(o.transpose(-2, -3), q_x)
             q /= math.sqrt(self.c_hidden)
 
@@ -615,6 +616,7 @@ class Attention(nn.Module):
             else:
                 o = try_triangle(q, k, v, biases)
                 if o is not None:
+                    del q, k, v
                     return self._wrap_up(o.transpose(-2, -3), q_x)
 
         if use_lma:
@@ -638,6 +640,7 @@ class Attention(nn.Module):
             o = _attention(q, k, v, biases)
             o = o.transpose(-2, -3)
 
+        del q, k, v
         o = self._wrap_up(o, q_x)
 
         return o

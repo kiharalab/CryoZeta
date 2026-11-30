@@ -18,6 +18,11 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from cryozeta.kernels.triton_relpos import (
+    pack_relpos_weight,
+    project_relpos,
+    relpos_dtype,
+)
 from cryozeta.model.modules.primitives import LinearNoBias
 from cryozeta.model.modules.transformer import AtomAttentionEncoder
 
@@ -137,6 +142,36 @@ class RelativePositionEncoding(nn.Module):
             torch.Tensor: relative position encoding
                 [..., N_token, N_token, c_z]
         """
+        if (
+            not self.training
+            and not torch.is_grad_enabled()
+            and not torch.compiler.is_compiling()
+            and self.linear_no_bias.weight.is_cuda
+        ):
+            features = self._index_features(input_feature_dict)
+            weight = self.linear_no_bias.weight
+            dtype = relpos_dtype(features, weight)
+            if dtype is not None:
+                shape = features[0].shape
+                out = torch.empty(
+                    (*shape, shape[-1], self.c_z), device=weight.device, dtype=dtype
+                )
+                project_relpos(
+                    features,
+                    pack_relpos_weight(weight, dtype),
+                    self.r_max,
+                    self.s_max,
+                    out,
+                )
+                return out
+        return self._forward_reference(input_feature_dict)
+
+    def _index_features(
+        self, input_feature_dict: dict[str, Any]
+    ) -> tuple[torch.Tensor, ...]:
+        return tuple(input_feature_dict[name] for name in self.input_feature)
+
+    def _forward_reference(self, input_feature_dict: dict[str, Any]) -> torch.Tensor:
         b_same_chain = (
             input_feature_dict["asym_id"][..., :, None]
             == input_feature_dict["asym_id"][..., None, :]

@@ -19,18 +19,24 @@ def _score_tile(
     kpos,
     c,
     N: tl.constexpr,
+    D: tl.constexpr,
     ks2: tl.constexpr,
     ms3: tl.constexpr,
     bs2: tl.constexpr,
     bs3: tl.constexpr,
 ):
-    k = tl.load(K + kpos[:, None] * ks2 + c[None, :], kpos[:, None] < N, 0)
+    k_offset = kpos.to(tl.int64)
+    k = tl.load(
+        K + k_offset[:, None] * ks2 + c[None, :],
+        (kpos[:, None] < N) & (c[None, :] < D),
+        0,
+    )
     bias = tl.load(
-        BIAS + i[:, None] * bs2 + kpos[None, :] * bs3,
+        BIAS + i.to(tl.int64)[:, None] * bs2 + k_offset[None, :] * bs3,
         (i[:, None] < N) & (kpos[None, :] < N),
         0,
     )
-    mask = tl.load(MASK + kpos * ms3, kpos < N, 0)
+    mask = tl.load(MASK + k_offset * ms3, kpos < N, 0)
     # Match the rounding boundaries of matmul and the sequential bias adds.
     score = tl.dot(q, tl.trans(k)).to(q.dtype)
     score = (score + mask[None, :]).to(q.dtype)
@@ -49,6 +55,14 @@ def _triangle(
     N: tl.constexpr,
     H: tl.constexpr,
     D: tl.constexpr,
+    BD: tl.constexpr,
+    ROWS: tl.constexpr,
+    Q_TILES: tl.constexpr,
+    qb: tl.constexpr,
+    kb: tl.constexpr,
+    vb: tl.constexpr,
+    mb: tl.constexpr,
+    bb: tl.constexpr,
     qs0: tl.constexpr,
     qs1: tl.constexpr,
     qs2: tl.constexpr,
@@ -69,17 +83,23 @@ def _triangle(
     REUSE_RECIPROCAL: tl.constexpr,
     FAST_SOFTMAX: tl.constexpr,
 ):
-    i = tl.program_id(0) * BM + tl.arange(0, BM)
+    task = tl.program_id(0)
+    batch = (task // Q_TILES).to(tl.int64)
+    i = (task % Q_TILES) * BM + tl.arange(0, BM)
     row = tl.program_id(1).to(tl.int64)
-    head = tl.program_id(2)
-    c = tl.arange(0, D)
+    head = tl.program_id(2).to(tl.int64)
+    c = tl.arange(0, BD)
     j = tl.arange(0, BN)
+    query = Q + batch * qb + row * qs0 + head * qs1
     q = tl.load(
-        Q + row * qs0 + head * qs1 + i[:, None] * qs2 + c[None, :], i[:, None] < N, 0
+        query + i.to(tl.int64)[:, None] * qs2 + c[None, :],
+        (i[:, None] < N) & (c[None, :] < D),
+        0,
     )
-    key = K + row * ks0 + head * ks1
-    mask = MASK + row * ms0
-    bias = BIAS + row * bs0 + head * bs1
+    key = K + batch * kb + row * ks0 + head * ks1
+    value = V + batch * vb + row * vs0 + head * vs1
+    mask = MASK + batch * mb + row * ms0
+    bias = BIAS + batch * bb + row * bs0 + head * bs1
     # Compute the softmax statistics without storing the attention matrix.
     running_max = tl.full((BM,), -float("inf"), tl.float32)
     normalizer = tl.full((BM,), 0.0, tl.float32)
@@ -87,7 +107,7 @@ def _triangle(
     log2e: tl.constexpr = 1.4426950408889634
     for tile in tl.range(tl.cdiv(N, BN), num_stages=stages):
         kpos = tile * BN + j
-        score = _score_tile(q, key, mask, bias, i, kpos, c, N, ks2, ms3, bs2, bs3)
+        score = _score_tile(q, key, mask, bias, i, kpos, c, N, D, ks2, ms3, bs2, bs3)
         maximum = tl.maximum(running_max, tl.max(score, 1))
         # An entirely masked first tile contributes zero until a finite key arrives.
         shift = tl.where(maximum == -float("inf"), 0.0, maximum)
@@ -105,13 +125,13 @@ def _triangle(
     elif REUSE_RECIPROCAL:
         inverse = tl.div_rn(1.0, normalizer)
     # PyTorch rounds normalized probabilities before multiplying by V.
-    acc = tl.full((BM, D), 0.0, tl.float32)
+    acc = tl.full((BM, BD), 0.0, tl.float32)
     for tile in tl.range(tl.cdiv(N, BN), num_stages=stages):
         kpos = tile * BN + j
-        score = _score_tile(q, key, mask, bias, i, kpos, c, N, ks2, ms3, bs2, bs3)
+        score = _score_tile(q, key, mask, bias, i, kpos, c, N, D, ks2, ms3, bs2, bs3)
         v = tl.load(
-            V + row * vs0 + head * vs1 + kpos[:, None] * vs2 + c[None, :],
-            kpos[:, None] < N,
+            value + kpos.to(tl.int64)[:, None] * vs2 + c[None, :],
+            (kpos[:, None] < N) & (c[None, :] < D),
             0,
         )
         shifted = score - running_max[:, None]
@@ -129,9 +149,9 @@ def _triangle(
                 prob = tl.div_rn(numerator, normalizer[:, None])
         acc = tl.dot(prob.to(v.dtype), v, acc)
     tl.store(
-        OUT + ((row * H + head) * N + i[:, None]) * D + c[None, :],
+        OUT + (((batch * ROWS + row) * N + i[:, None]) * H + head) * D + c[None, :],
         acc,
-        i[:, None] < N,
+        (i[:, None] < N) & (c[None, :] < D),
     )
 
 
@@ -144,7 +164,7 @@ def try_triangle(q, k, v, biases):
         not q.is_cuda
         or torch.is_grad_enabled()
         or torch.compiler.is_compiling()
-        or q.ndim != 4
+        or q.ndim not in (4, 5)
         or q.dtype not in (torch.float16, torch.bfloat16)
         or q.shape != k.shape
         or q.shape != v.shape
@@ -152,12 +172,17 @@ def try_triangle(q, k, v, biases):
         or q.device in _failed_devices
     ):
         return None
-    rows, heads, length, width = q.shape
+    had_batch = q.ndim == 5
+    if not had_batch:
+        q, k, v = (t.unsqueeze(0) for t in (q, k, v))
+        biases = [t.unsqueeze(0) for t in biases]
+    batches, rows, heads, length, width = q.shape
     if not (
-        0 < rows <= 65535
+        0 < batches
+        and 0 < rows <= 65535
         and 0 < heads <= 65535
-        and 32 <= length <= 4096
-        and width in (16, 32, 64)
+        and 32 <= length <= 2**31 - 128
+        and width in (16, 32, 48, 64)
     ):
         return None
     capability = torch.cuda.get_device_capability(q.device)
@@ -170,35 +195,28 @@ def try_triangle(q, k, v, biases):
         return None
     mask, bias = biases
     if (
-        mask.ndim != 4
-        or mask.shape[0] not in (1, rows)
-        or mask.shape[1:] != (1, 1, length)
-        or bias.ndim != 4
-        or bias.shape[0] not in (1, rows)
-        or bias.shape[1:] != (heads, length, length)
+        mask.ndim != 5
+        or mask.shape[0] not in (1, batches)
+        or mask.shape[1] not in (1, rows)
+        or mask.shape[2:] != (1, 1, length)
+        or bias.ndim != 5
+        or bias.shape[0] not in (1, batches)
+        or bias.shape[1] not in (1, rows)
+        or bias.shape[2:] != (heads, length, length)
         or any(
             t.device != q.device or t.dtype not in (q.dtype, torch.float32)
             for t in biases
         )
     ):
         return None
-    # Tile and head offsets use 32-bit arithmetic. Large-stride views retain
-    # the reference implementation even if their logical shapes are small.
-    for tensor in (q, k, v, mask, bias):
-        if (
-            sum(
-                (size - 1) * stride
-                for size, stride in zip(tensor.shape, tensor.stride(), strict=True)
-            )
-            >= 2**31
-        ):
-            return None
-    out = torch.empty(q.shape, device=q.device, dtype=q.dtype)
     block_query, block_key = (16, 128) if (length, width) == (1980, 32) else (32, 32)
+    if length > 4096:
+        block_key = 64
     num_warps = 4
     # This tile and reciprocal update were qualified on the large A6000 workload.
     reuse_reciprocal = (
-        capability == (8, 6)
+        not had_batch
+        and capability == (8, 6)
         and q.dtype == torch.bfloat16
         and (heads, length, width) == (4, 1980, 32)
         and rows >= 64
@@ -208,25 +226,32 @@ def try_triangle(q, k, v, biases):
     fast_softmax = (
         reuse_reciprocal
         and bias.dtype == q.dtype
-        and (bias.shape[0] == 1 or bias.stride(0) == 0)
+        and (bias.shape[1] == 1 or bias.stride(1) == 0)
     )
     if fast_softmax:
         block_query, block_key = 64, 64
-        bias = bias[:1]
+        bias = bias[:, :1]
         padded_length = triton.cdiv(length, 8) * 8
         if bias.stride(-1) != 1 or bias.stride(-2) != padded_length:
-            packed = bias.new_empty((1, heads, length, padded_length))[..., :length]
+            packed = bias.new_empty((1, 1, heads, length, padded_length))[..., :length]
             packed.copy_(bias)
             bias = packed
     elif reuse_reciprocal:
         block_query, block_key, num_warps = 64, 128, 8
-        if bias.shape[0] == 1 and bias.stride(1) == 1 and bias.stride(-1) == heads:
+        if bias.shape[1] == 1 and bias.stride(2) == 1 and bias.stride(-1) == heads:
             bias = bias.contiguous()
-    mask = mask.expand(rows, 1, 1, length)
-    bias = bias.expand(rows, heads, length, length)
+    mask = mask.expand(batches, rows, 1, 1, length)
+    bias = bias.expand(batches, rows, heads, length, length)
+    query_tiles = triton.cdiv(length, block_query)
+    if batches * query_tiles >= 2**31:
+        return None
+    # Store in token-major order so the output projection can flatten H and D by view.
+    out = torch.empty(
+        (batches, rows, length, heads, width), device=q.device, dtype=q.dtype
+    )
     try:
         with torch.cuda.device(q.device):
-            _triangle[(triton.cdiv(length, block_query), rows, heads)](
+            _triangle[(batches * query_tiles, rows, heads)](
                 q,
                 k,
                 v,
@@ -236,12 +261,16 @@ def try_triangle(q, k, v, biases):
                 length,
                 heads,
                 width,
-                *q.stride()[:3],
-                *k.stride()[:3],
-                *v.stride()[:3],
-                mask.stride(0),
-                mask.stride(3),
-                *bias.stride(),
+                triton.next_power_of_2(width),
+                rows,
+                query_tiles,
+                *(t.stride(0) for t in (q, k, v, mask, bias)),
+                *q.stride()[1:4],
+                *k.stride()[1:4],
+                *v.stride()[1:4],
+                mask.stride(1),
+                mask.stride(4),
+                *bias.stride()[1:],
                 block_query,
                 block_key,
                 reuse_reciprocal,
@@ -261,4 +290,5 @@ def try_triangle(q, k, v, biases):
             "Triangle attention using PyTorch on %s: %s", q.device, exc
         )
         return None
-    return out
+    result = out.transpose(-2, -3)
+    return result if had_batch else result.squeeze(0)

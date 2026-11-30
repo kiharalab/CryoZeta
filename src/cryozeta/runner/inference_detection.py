@@ -37,6 +37,7 @@ from cryozeta.em import (
 )
 from cryozeta.em.utils import _meanshiftpp_gpu_fallback
 from cryozeta.utils.paths import resolve_asset_path
+from cryozeta.utils.torch_utils import require_sm80
 
 
 def _resolve_input_map_path(map_path: str, input_json_path: str) -> Path:
@@ -361,6 +362,7 @@ class CryoEMInference:
         self.device = torch.device(
             config.device if torch.cuda.is_available() else "cpu"
         )
+        require_sm80(self.device)
         logger.info(f"Using device: {self.device}")
         logger.info(
             f"PyTorch version: {torch.__version__}, "
@@ -493,6 +495,7 @@ class CryoEMInference:
                 device=self.device,
                 gaussian=True,
             )
+            del emap
 
             t2 = time.time()
 
@@ -554,7 +557,8 @@ class CryoEMInference:
                 logger.info(f"Saved {emdb_id}_rdna_sg_prb.mrc")
 
                 np.save(
-                    output_dir / f"{emdb_id}_residue.npy", (residue_prob[0] * spatial_mask).numpy()
+                    output_dir / f"{emdb_id}_residue.npy",
+                    (residue_prob[0] * spatial_mask).numpy(),
                 )
 
             maps_dict = {

@@ -16,6 +16,12 @@
 import torch
 import torch.nn as nn
 
+from cryozeta.kernels.triton_pair_conditioning import project_pair_conditioning
+from cryozeta.kernels.triton_relpos import (
+    pack_relpos_weight,
+    project_relpos,
+    relpos_dtype,
+)
 from cryozeta.model.modules.embedders import FourierEmbedding, RelativePositionEncoding
 from cryozeta.model.modules.primitives import LinearNoBias, Transition
 from cryozeta.model.modules.transformer import (
@@ -81,11 +87,91 @@ class DiffusionConditioning(nn.Module):
         self.transition_s2 = Transition(c_in=self.c_s, n=2)
         print(f"Diffusion Module has {self.sigma_data}")
 
+    def can_tile_pair_conditioning(
+        self,
+        z_trunk: torch.Tensor,
+        input_feature_dict: dict[str, torch.Tensor | int | float | dict],
+        *,
+        trunk_dtype: torch.dtype | None = None,
+    ) -> bool:
+        """Check whether eager CUDA pair conditioning can cast each trunk tile on load."""
+        if (
+            self.training
+            or self.relpe.training
+            or torch.is_grad_enabled()
+            or torch.compiler.is_compiling()
+            or not z_trunk.is_cuda
+            or not z_trunk.is_contiguous()
+            or z_trunk.dtype not in (torch.float32, torch.bfloat16)
+            or (trunk_dtype or z_trunk.dtype) != torch.float32
+            or torch.is_autocast_enabled("cuda")
+            or self.c_z != 128
+        ):
+            return False
+        features = self.relpe._index_features(input_feature_dict)
+        shape = features[0].shape
+        if not shape or z_trunk.shape != (*shape, shape[-1], self.c_z):
+            return False
+        weight = self.relpe.linear_no_bias.weight
+        return relpos_dtype(features, weight) == torch.float32 and all(
+            param.device == z_trunk.device
+            and param.dtype == torch.float32
+            and param.is_contiguous()
+            for param in (
+                weight,
+                self.layernorm_z.weight,
+                self.layernorm_z.bias,
+                self.linear_no_bias_z.weight,
+            )
+        )
+
+    def _tiled_pair_conditioning(
+        self,
+        z_trunk: torch.Tensor,
+        input_feature_dict: dict[str, torch.Tensor | int | float | dict],
+    ) -> torch.Tensor:
+        # Bound the FP32 relpos staging buffer to 16 MiB at 128 channels.
+        tile_rows = 32768
+        trunk = z_trunk.view(-1, self.c_z)
+        output = torch.empty_like(trunk, dtype=torch.float32)
+        relpos = output.new_empty((min(tile_rows, trunk.shape[0]), self.c_z))
+        features = self.relpe._index_features(input_feature_dict)
+        packed_weight = pack_relpos_weight(
+            self.relpe.linear_no_bias.weight, torch.float32
+        )
+        for start in range(0, trunk.shape[0], tile_rows):
+            end = min(start + tile_rows, trunk.shape[0])
+            tile_relpos = relpos[: end - start]
+            tile = output[start:end]
+            project_relpos(
+                features,
+                packed_weight,
+                self.relpe.r_max,
+                self.relpe.s_max,
+                tile_relpos,
+                start,
+            )
+            project_pair_conditioning(
+                trunk[start:end],
+                tile_relpos,
+                self.layernorm_z.weight,
+                self.layernorm_z.bias,
+                self.linear_no_bias_z.weight,
+                tile,
+                self.layernorm_z.eps,
+            )
+            for transition in (self.transition_z1, self.transition_z2):
+                if not transition.add_fused_residual_(tile):
+                    tile.add_(transition(tile))
+        return output.view(z_trunk.shape)
+
     def pair_conditioning(
         self,
         z_trunk: torch.Tensor,
         input_feature_dict: dict[str, torch.Tensor | int | float | dict],
         inplace_safe: bool = False,
+        *,
+        trunk_dtype: torch.dtype | None = None,
     ) -> torch.Tensor:
         """Compute pair conditioning (step-invariant, can be cached across diffusion steps).
 
@@ -94,11 +180,29 @@ class DiffusionConditioning(nn.Module):
                 [..., N_tokens, N_tokens, c_z]
             input_feature_dict (dict): input meta feature dict (for relative position encoding)
             inplace_safe (bool): Whether it is safe to use inplace operations.
+            trunk_dtype: Logical cast dtype for the trunk. On the fused path the
+                cast happens as each tile is loaded.
 
         Returns:
             torch.Tensor: pair conditioning embedding
                 [..., N_tokens, N_tokens, c_z]
         """
+        if self.can_tile_pair_conditioning(
+            z_trunk, input_feature_dict, trunk_dtype=trunk_dtype
+        ):
+            return self._tiled_pair_conditioning(z_trunk, input_feature_dict)
+        return self._pair_conditioning_reference(
+            z_trunk.to(dtype=trunk_dtype) if trunk_dtype is not None else z_trunk,
+            input_feature_dict,
+            inplace_safe,
+        )
+
+    def _pair_conditioning_reference(
+        self,
+        z_trunk: torch.Tensor,
+        input_feature_dict: dict[str, torch.Tensor | int | float | dict],
+        inplace_safe: bool = False,
+    ) -> torch.Tensor:
         pair_z = torch.cat(
             tensors=[z_trunk, self.relpe(input_feature_dict)], dim=-1
         )  # [..., N_tokens, N_tokens, 2*c_z]
@@ -383,6 +487,8 @@ class DiffusionModule(nn.Module):
         z_trunk: torch.Tensor,
         input_feature_dict: dict[str, torch.Tensor | int | float | dict],
         inplace_safe: bool = False,
+        *,
+        trunk_dtype: torch.dtype | None = None,
     ) -> torch.Tensor:
         """Pre-compute pair conditioning (invariant across diffusion steps).
 
@@ -394,6 +500,7 @@ class DiffusionModule(nn.Module):
                 [..., N_tokens, N_tokens, c_z]
             input_feature_dict (dict): input features (for relative position encoding)
             inplace_safe (bool): Whether it is safe to use inplace operations.
+            trunk_dtype: Logical cast dtype for the trunk pair features.
 
         Returns:
             torch.Tensor: cached pair conditioning [..., N_tokens, N_tokens, c_z]
@@ -402,6 +509,7 @@ class DiffusionModule(nn.Module):
             z_trunk=z_trunk,
             input_feature_dict=input_feature_dict,
             inplace_safe=inplace_safe,
+            trunk_dtype=trunk_dtype,
         )
 
     def f_forward(
@@ -411,7 +519,7 @@ class DiffusionModule(nn.Module):
         input_feature_dict: dict[str, torch.Tensor | int | float | dict],
         s_inputs: torch.Tensor,
         s_trunk: torch.Tensor,
-        z_trunk: torch.Tensor,
+        z_trunk: torch.Tensor | None,
         inplace_safe: bool = False,
         chunk_size: int | None = None,
         cached_pair_z: torch.Tensor | None = None,
@@ -449,6 +557,10 @@ class DiffusionModule(nn.Module):
         blocks_per_ckpt = self.blocks_per_ckpt
         if not torch.is_grad_enabled():
             blocks_per_ckpt = None
+        if z_trunk is None and (blocks_per_ckpt or cached_pair_z is None):
+            raise ValueError(
+                "Denoising requires trunk pair features or cached conditioning."
+            )
         # Conditioning, shared across difference samples
         # Diffusion_conditioning consumes 7-8G when token num is 768,
         # use checkpoint here if blocks_per_ckpt is not None.
@@ -567,7 +679,7 @@ class DiffusionModule(nn.Module):
         input_feature_dict: dict[str, torch.Tensor | int | float | dict],
         s_inputs: torch.Tensor,
         s_trunk: torch.Tensor,
-        z_trunk: torch.Tensor,
+        z_trunk: torch.Tensor | None,
         inplace_safe: bool = False,
         chunk_size: int | None = None,
         cached_pair_z: torch.Tensor | None = None,

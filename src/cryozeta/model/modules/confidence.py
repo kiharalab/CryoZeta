@@ -17,7 +17,7 @@ import torch
 import torch.nn as nn
 
 from cryozeta.model.modules.empairformer import PairformerStack
-from cryozeta.model.modules.primitives import LinearNoBias
+from cryozeta.model.modules.primitives import LinearNoBias, Transition
 from cryozeta.model.utils import broadcast_token_to_atom, one_hot
 from cryozeta.openfold_local.model.primitives import LayerNorm
 from cryozeta.utils.torch_utils import cdist
@@ -99,6 +99,9 @@ class ConfidenceHead(nn.Module):
             dropout=pairformer_dropout,
             blocks_per_ckpt=blocks_per_ckpt,
         )
+        for module in self.pairformer_stack.modules():
+            if isinstance(module, Transition):
+                module.inference_use_chunked_triton = False
         if use_triton_transition:
             for block in self.pairformer_stack.blocks:
                 block.pair_transition.inference_hidden_budget_bytes = 1024**3
@@ -253,7 +256,9 @@ class ConfidenceHead(nn.Module):
             pae_preds = torch.stack(pae_preds, dim=-4)
             pde_preds = torch.stack(pde_preds, dim=-4)
         else:
-            pae_preds, pde_preds = (logits.to(z_trunk.device) for logits in offloaded_logits)
+            pae_preds, pde_preds = (
+                logits.to(z_trunk.device) for logits in offloaded_logits
+            )
         resolved_preds = torch.stack(
             resolved_preds, dim=-3
         )  # [..., N_sample, N_atom, 2]

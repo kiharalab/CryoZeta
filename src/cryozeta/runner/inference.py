@@ -43,7 +43,7 @@ from cryozeta.runner.dumper import DataDumper
 from cryozeta.utils.distributed import DIST_WRAPPER
 from cryozeta.utils.paths import resolve_asset_path
 from cryozeta.utils.seed import seed_everything
-from cryozeta.utils.torch_utils import to_device
+from cryozeta.utils.torch_utils import require_sm80, to_device
 
 
 class InferenceRunner:
@@ -59,6 +59,10 @@ class InferenceRunner:
         )
 
     def init_env(self) -> None:
+        # Configure the allocator before any CUDA runtime or capability query.
+        if "PYTORCH_ALLOC_CONF" not in os.environ:
+            os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+        os.environ.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
         logger.info(
             f"PyTorch version: {torch.__version__}, "
             f"CUDA compiled version: {torch.version.cuda}, "
@@ -71,11 +75,7 @@ class InferenceRunner:
         self.use_cuda = torch.cuda.device_count() > 0
         if self.use_cuda:
             self.device = torch.device(f"cuda:{DIST_WRAPPER.local_rank}")
-            os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
-            # Reduce memory fragmentation; helps avoid OOM when reserved-but-unallocated
-            # memory is large (PyTorch recommendation).
-            if "PYTORCH_CUDA_ALLOC_CONF" not in os.environ:
-                os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
+            require_sm80(self.device)
             all_gpu_ids = ",".join(str(x) for x in range(torch.cuda.device_count()))
             devices = os.getenv("CUDA_VISIBLE_DEVICES", all_gpu_ids)
             logger.info(
@@ -98,18 +98,13 @@ class InferenceRunner:
     def init_model(self) -> None:
         with torch.device("meta"):
             self.model = CryoZeta(self.configs)
-        if self.model.use_confidence_head:
-            self.model.to_empty(device=self.device)
-        else:
-            # Keep strict checkpoint loading while avoiding GPU residency for unused heads.
-            self.model.to_empty(device=self.device, recurse=False)
-            for name, module in self.model.named_children():
-                device = (
-                    "cpu"
-                    if name in {"confidence_head", "distogram_head"}
-                    else self.device
-                )
-                module.to_empty(device=device)
+        # Keep strict checkpoint loading with CPU residency for diffusion during trunk.
+        cpu_modules = {"diffusion_module"}
+        if not self.model.use_confidence_head:
+            cpu_modules.update(("confidence_head", "distogram_head"))
+        self.model.to_empty(device=self.device, recurse=False)
+        for name, module in self.model.named_children():
+            module.to_empty(device="cpu" if name in cpu_modules else self.device)
 
     def load_checkpoint(self) -> None:
         checkpoint_path = self.configs.load_checkpoint_path
