@@ -17,6 +17,7 @@ HOSTS = {
     "gb10": ("aarch64", "12.1", "13.0"),
     "gh200": ("aarch64", "9.0", "13.0"),
     "a6000": ("x86_64", "8.6", "13.2"),
+    "rtx5090": ("x86_64", "12.0", "13.0"),
 }
 
 
@@ -33,6 +34,8 @@ def _run(tmp_path: Path, host: str, command: list[str], env: dict | None = None)
     _stub(bin_dir / "uname", f'echo {arch}\n')
     _stub(
         bin_dir / "nvidia-smi",
+        'for a; do [ "$prev" = -i ] && [ "$a" != 0 ] && { echo "No devices were found"; exit 6; }; '
+        'prev=$a; done\n'
         f'case "$*" in *compute_cap*) echo {cap} ;; *--query-gpu*) echo GPU ;; '
         f'*) echo "| Driver Version: 580.95  CUDA Version: {driver} |" ;; esac\n',
     )
@@ -74,15 +77,27 @@ DEMOS = ["inference_demo.sh", "large_inference_demo.sh"]
     ],
 )
 def test_demo_env(tmp_path, demo, host, request_, expected):
-    args = ["bash", demo] + (["-e", request_] if request_ else [])
+    args = ["bash", demo, "-g", "0"] + (["-e", request_] if request_ else [])
     chosen, result = _run(tmp_path, host, args)
+    assert chosen == expected, result.stderr
+
+
+@pytest.mark.parametrize("demo", DEMOS)
+@pytest.mark.parametrize(
+    ("host", "inherited", "expected"),
+    [("gb10", "cu13", "cu13-arm64"), ("a6000", "cu11", "cu11")],
+)
+def test_demo_inherited_pixi_env(tmp_path, demo, host, inherited, expected):
+    chosen, result = _run(
+        tmp_path, host, ["bash", demo, "-g", "0"], {"PIXI_ENV": inherited}
+    )
     assert chosen == expected, result.stderr
 
 
 @pytest.mark.parametrize("demo", DEMOS)
 @pytest.mark.parametrize("request_", ["11", "12", "default", "dev"])
 def test_demo_rejects_x86_only_env_on_arm64(tmp_path, demo, request_):
-    chosen, result = _run(tmp_path, "gb10", ["bash", demo, "-e", request_])
+    chosen, result = _run(tmp_path, "gb10", ["bash", demo, "-g", "0", "-e", request_])
     assert chosen is None
     assert result.returncode != 0
     assert "ARM64" in result.stderr
@@ -93,7 +108,12 @@ def test_demo_rejects_x86_only_env_on_arm64(tmp_path, demo, request_):
 )
 @pytest.mark.parametrize(
     ("host", "expected"),
-    [("gb10", "cu13-arm64"), ("gh200", "cu13-arm64"), ("a6000", "default")],
+    [
+        ("gb10", "cu13-arm64"),
+        ("gh200", "cu13-arm64"),
+        ("a6000", "default"),
+        ("rtx5090", "cu13"),
+    ],
 )
 def test_memory_profile_env(tmp_path, script, host, expected):
     chosen, result = _run(tmp_path, host, ["bash", script])
@@ -114,7 +134,7 @@ def test_env_setup_cryozeta_cuda(tmp_path, host, cryozeta_cuda, expected):
     _, result = _run(
         tmp_path,
         host,
-        ["sh", "-c", '. ./env_setup.sh && echo "PIXI_ENV=$PIXI_ENV"'],
+        ["sh", "-c", '. ./env_setup.sh && sh -c \'echo "PIXI_ENV=$PIXI_ENV"\''],
         {"CRYOZETA_CUDA": cryozeta_cuda, "PIXI_PROJECT_ROOT": str(ROOT)},
     )
     assert f"PIXI_ENV={expected}" in result.stdout.splitlines(), result.stderr
