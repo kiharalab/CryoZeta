@@ -71,7 +71,8 @@ pixi run -e cu13 setup  # Blackwell with driver CUDA >= 13.2
 ```
 
 Select the environment for the GPU you will pass to the demo. For CUDA 12.8 use
-`pixi run -e default setup`. For CUDA 11.8 use `pixi run -e cu11 setup`.
+`pixi run -e default setup`. For CUDA 11.8 use `pixi run -e cu11 setup`. For
+ARM64 hosts, see the ARM64 section below.
 
 The setup command:
 
@@ -104,8 +105,11 @@ bash inference_demo.sh          # auto-selects cu13-arm64 on aarch64
 - `cu13-arm64` has its own solve group. Some packages can have different
   versions than in `cu13`. For example, `open3d` is 0.20.0 on ARM64 and
   0.19.0 on x86.
-- On ARM64, `-e cu13` selects `cu13-arm64`. The x86-only environments
-  (`default`, `cu11`, `dev`, `dev-cu11`) are rejected.
+- On ARM64, the launch scripts map `-e cu13` to `cu13-arm64`. The x86-only
+  environments (`default`, `cu11`, `dev`, `dev-cu11`) are rejected.
+- Pixi itself does not map names. Pass `-e cu13-arm64` to every `pixi run` and
+  `pixi shell` command, including the commands in the sections below. Without
+  `-e`, Pixi uses the x86-only `default` environment.
 - We tested this setup on a DGX Spark (GB10, compute capability 12.1,
   driver 580, Ubuntu 24.04) with the bundled example. We did not test it on
   GH200 or GB200.
@@ -132,6 +136,10 @@ The auto-detection logic combines both:
 | >= 10.0 (Blackwell) | >= 13.2 | `cu13` | 13.2 | 2.15.0 | 3.9.0 |
 | >= 8.0 (Ampere / Ada / Hopper) | >= 12.8 | `default` (cu12) | 12.8 | 2.11.0 | 3.6.0 |
 | < 8.0 (Volta / Turing / older) | >= 11.8 | `cu11` | 11.8 | 2.7.1 | 3.3.1 |
+| >= 8.0 on ARM64 (`aarch64`) | >= 13.0 | `cu13-arm64` | 13.2 | 2.15.0 | 3.9.0 |
+
+On ARM64, a CUDA 13.0 driver is sufficient because of CUDA minor-version
+compatibility. See the ARM64 section above.
 
 The demo uses PyTorch LayerNorm and, for unmasked point–residue attention,
 PyTorch scaled dot-product attention. Inference defaults to pure Triton
@@ -185,6 +193,9 @@ pixi shell -e cu11
 
 # Enter the CUDA 13 environment
 pixi shell -e cu13
+
+# Enter the CUDA 13 environment on ARM64
+pixi shell -e cu13-arm64
 
 # Enter the default (CUDA 12) environment
 pixi shell
