@@ -99,10 +99,16 @@ bash inference_demo.sh          # auto-selects cu13-arm64 on aarch64
   CUDA 13.0 driver.
 - The host must have glibc 2.35 or newer (Ubuntu 22.04 or newer). The only
   Python 3.12 aarch64 wheel of `open3d` requires glibc 2.35.
-- `biotite==1.0.1` has no aarch64 wheel. Thus `pixi install` builds it from
-  the source distribution.
+- `biotite==1.0.1` and `biotraj` have no aarch64 wheels. Thus `pixi install`
+  builds them from their source distributions.
+- `cu13-arm64` has its own solve group. Some packages can have different
+  versions than in `cu13`. For example, `open3d` is 0.20.0 on ARM64 and
+  0.19.0 on x86.
+- On ARM64, `-e cu13` selects `cu13-arm64`. The x86-only environments
+  (`default`, `cu11`, `dev`, `dev-cu11`) are rejected.
 - We tested this setup on a DGX Spark (GB10, compute capability 12.1,
-  driver 580, Ubuntu 24.04) with the bundled example.
+  driver 580, Ubuntu 24.04) with the bundled example. We did not test it on
+  GH200 or GB200.
 
 If you need to download assets separately, run the `download-assets` task defined in `pyproject.toml`:
 
