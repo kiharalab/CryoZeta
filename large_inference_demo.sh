@@ -121,7 +121,7 @@ ASSETS_DIR="${CRYOZETA_ASSETS_DIR:-${PROJECT_ROOT}/assets}"
 if [ -n "$cli_env" ]; then
     PIXI_ENV="$(resolve_pixi_env "$cli_env")"
 elif [ -n "${PIXI_ENV:-}" ]; then
-    : # already set by env_setup.sh activation
+    PIXI_ENV="$(resolve_pixi_env "$PIXI_ENV")"
 elif [ -n "${CRYOZETA_CUDA:-}" ]; then
     PIXI_ENV="$(resolve_pixi_env "$CRYOZETA_CUDA")"
 else

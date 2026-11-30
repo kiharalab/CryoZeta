@@ -4,8 +4,28 @@ set -e
 export CUDA_DEVICE_ORDER=PCI_BUS_ID
 export CUDA_VISIBLE_DEVICES=1  # <-- adjust based on nvidia-smi
 
-. "$(dirname "$0")/detect_pixi_env.sh"
-PIXI_ENV=$(detect_pixi_env "$CUDA_VISIBLE_DEVICES")
+# ── Auto-detect pixi environment based on GPU ────────────────────────────────
+detect_pixi_env() {
+    local compute_cap
+    if [ "$(uname -m)" = aarch64 ]; then
+        echo "cu13-arm64"; return
+    fi
+    if ! command -v nvidia-smi >/dev/null 2>&1; then
+        echo "default"; return
+    fi
+    compute_cap=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | sort -t. -k1,1nr -k2,2nr | head -1 | tr -d '[:space:]')
+    if [ -z "$compute_cap" ]; then
+        echo "default"; return
+    fi
+    local major="${compute_cap%%.*}"
+    if [ "$major" -ge 10 ] 2>/dev/null; then
+        echo "cu13"
+    else
+        echo "default"
+    fi
+}
+
+PIXI_ENV=$(detect_pixi_env)
 echo "==> Using pixi environment: ${PIXI_ENV}"
 
 CONDA_PREFIX="$(pwd)/.pixi/envs/${PIXI_ENV}"
