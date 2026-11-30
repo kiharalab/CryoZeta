@@ -96,21 +96,6 @@ The host needs the following:
   CUDA 13.2 runtime run on a CUDA 13.0 driver. DGX OS has a CUDA 13.0 driver.
 - The `aarch64` build of Pixi. The installer selects it from `uname -m`.
 
-If x86 machines share your home directory, install the ARM64 Pixi in its own
-directory and skip the installer's `PATH` update:
-
-```bash
-curl -fsSL https://pixi.sh/install.sh | PIXI_HOME="$HOME/.pixi-aarch64" PIXI_NO_PATH_UPDATE=1 bash
-```
-
-Without `PIXI_NO_PATH_UPDATE`, the installer adds `~/.pixi-aarch64/bin` to the
-shared `~/.bashrc`, so x86 machines also find the ARM64 binary first. Instead,
-add this line to `~/.bashrc`:
-
-```bash
-if [ "$(uname -m)" = aarch64 ]; then export PATH="$HOME/.pixi-aarch64/bin:$PATH"; fi
-```
-
 To set up CryoZeta and run the demo:
 
 ```bash
