@@ -71,7 +71,8 @@ pixi run -e cu13 setup  # Blackwell with driver CUDA >= 13.2
 ```
 
 Select the environment for the GPU you will pass to the demo. For CUDA 12.8 use
-`pixi run -e default setup`. For CUDA 11.8 use `pixi run -e cu11 setup`.
+`pixi run -e default setup`. For CUDA 11.8 use `pixi run -e cu11 setup`. For
+ARM64 hosts, see [Set up on ARM64 hosts](#set-up-on-arm64-hosts).
 
 The setup command:
 
@@ -79,6 +80,63 @@ The setup command:
 2. Builds in the selected Pixi environment.
 3. Downloads CryoZeta assets (weights + examples) from Hugging Face.
 4. Clones and builds [TEASER++](https://github.com/MIT-SPARK/TEASER-plusplus).
+
+#### Set up on ARM64 hosts
+
+On ARM64 (`aarch64`) hosts, such as the NVIDIA DGX Spark, use the `cu13-arm64`
+environment. It has the same PyTorch (2.15.0+cu132), Triton (3.9.0), and CUDA
+(13.2) versions as `cu13`, built for ARM64.
+
+The host needs the following:
+
+- glibc 2.35 or newer (Ubuntu 22.04 or newer). The only Python 3.12 aarch64
+  wheel of `open3d` requires glibc 2.35.
+- A GPU with compute capability 8.0 or higher.
+- A driver for CUDA 13.0 or newer. CUDA minor-version compatibility lets the
+  CUDA 13.2 runtime run on a CUDA 13.0 driver. DGX OS has a CUDA 13.0 driver.
+- The `aarch64` build of Pixi. The installer selects it from `uname -m`.
+
+If x86 machines share your home directory, install the ARM64 Pixi in its own
+directory and skip the installer's `PATH` update:
+
+```bash
+curl -fsSL https://pixi.sh/install.sh | PIXI_HOME="$HOME/.pixi-aarch64" PIXI_NO_PATH_UPDATE=1 bash
+```
+
+Without `PIXI_NO_PATH_UPDATE`, the installer adds `~/.pixi-aarch64/bin` to the
+shared `~/.bashrc`, so x86 machines also find the ARM64 binary first. Instead,
+add this line to `~/.bashrc`:
+
+```bash
+if [ "$(uname -m)" = aarch64 ]; then export PATH="$HOME/.pixi-aarch64/bin:$PATH"; fi
+```
+
+To set up CryoZeta and run the demo:
+
+```bash
+pixi run -e cu13-arm64 setup
+bash inference_demo.sh          # selects cu13-arm64 on aarch64
+```
+
+Pixi does not select the ARM64 environment for you. Pass `-e cu13-arm64` to
+every `pixi run` and `pixi shell` command, including the commands in later
+sections. Without `-e`, Pixi uses the `default` environment, which is x86 only.
+
+The launch scripts select it for you. On ARM64, `inference_demo.sh`,
+`large_inference_demo.sh`, and `env_setup.sh` change `13` and `cu13` to
+`cu13-arm64`, and `dev-cu13` to `dev-cu13-arm64`. They do not accept the
+x86-only environments `default`, `cu11`, `dev`, and `dev-cu11`.
+
+The ARM64 environment differs from `cu13` in two ways:
+
+- `pixi install` builds `biotite` 1.0.1 and `biotraj` 1.2.2 from source,
+  because neither has an aarch64 wheel. The first install took 12 minutes on a
+  DGX Spark.
+- `cu13-arm64` has its own solve group, so some package versions differ from
+  `cu13`. For example, `open3d` is 0.20.0 on ARM64 and 0.19.0 on x86.
+
+This setup is tested on a DGX Spark (GB10, compute capability 12.1, driver 580,
+Ubuntu 24.04) with the bundled example. It is not tested on GH200 or GB200.
 
 If you need to download assets separately, run the `download-assets` task defined in `pyproject.toml`:
 
@@ -88,7 +146,7 @@ pixi run download-assets
 
 ### CUDA Environment Selection
 
-CryoZeta ships three CUDA environments. During demo inference the environment is **auto-detected** from two properties of your system:
+CryoZeta ships three CUDA environments for x86 and one for ARM64. During demo inference the environment is **auto-detected** from two properties of your system:
 
 | Property | How it is read | What it controls |
 |----------|---------------|-----------------|
@@ -102,6 +160,10 @@ The auto-detection logic combines both:
 | >= 10.0 (Blackwell) | >= 13.2 | `cu13` | 13.2 | 2.15.0 | 3.9.0 |
 | >= 8.0 (Ampere / Ada / Hopper) | >= 12.8 | `default` (cu12) | 12.8 | 2.11.0 | 3.6.0 |
 | < 8.0 (Volta / Turing / older) | >= 11.8 | `cu11` | 11.8 | 2.7.1 | 3.3.1 |
+| >= 8.0 on ARM64 (`aarch64`) | >= 13.0 | `cu13-arm64` | 13.2 | 2.15.0 | 3.9.0 |
+
+On ARM64, a CUDA 13.0 driver is enough. See
+[Set up on ARM64 hosts](#set-up-on-arm64-hosts).
 
 The demo uses PyTorch LayerNorm and, for unmasked point–residue attention,
 PyTorch scaled dot-product attention. Inference defaults to pure Triton
@@ -156,6 +218,9 @@ pixi shell -e cu11
 # Enter the CUDA 13 environment
 pixi shell -e cu13
 
+# Enter the CUDA 13 environment on ARM64
+pixi shell -e cu13-arm64
+
 # Enter the default (CUDA 12) environment
 pixi shell
 ```
@@ -179,9 +244,11 @@ Available environments:
 | `default` | 12 | Default environment (CUDA 12.8) |
 | `cu11` | 11 | CUDA 11.8 with PyTorch 2.7.1 |
 | `cu13` | 13 | CUDA 13.2 for Blackwell GPUs |
+| `cu13-arm64` | 13 | CUDA 13.2 for ARM64 hosts (DGX Spark, Grace) |
 | `dev` | 12 | Development (CUDA 12 + linting tools) |
 | `dev-cu11` | 11 | Development (CUDA 11 + linting tools) |
 | `dev-cu13` | 13 | Development (CUDA 13 + linting tools) |
+| `dev-cu13-arm64` | 13 | Development (CUDA 13 ARM64 + linting tools) |
 
 ## Usage
 

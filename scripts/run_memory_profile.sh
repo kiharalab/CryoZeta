@@ -7,6 +7,9 @@ export CUDA_VISIBLE_DEVICES=1  # <-- adjust based on nvidia-smi
 # ── Auto-detect pixi environment based on GPU ────────────────────────────────
 detect_pixi_env() {
     local compute_cap
+    if [ "$(uname -m)" = aarch64 ]; then
+        echo "cu13-arm64"; return
+    fi
     if ! command -v nvidia-smi >/dev/null 2>&1; then
         echo "default"; return
     fi

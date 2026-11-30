@@ -22,7 +22,7 @@ Usage: inference_demo.sh [OPTIONS]
 Run CryoZeta inference pipeline (detection → structure prediction → combine).
 
 Options:
-  -e, --env ENV       Pixi environment name (cu11, cu13, default, …)
+  -e, --env ENV       Pixi environment name (cu11, cu13, cu13-arm64, default, …)
                       or CUDA major version (11, 12, 13).
                       Overrides auto-detection and PIXI_ENV / CRYOZETA_CUDA.
   -g, --gpu IDS       Comma-separated GPU device IDs (e.g. "0", "0,1").
@@ -55,21 +55,6 @@ Examples:
 USAGE
 }
 
-
-# ── Map CUDA version shorthand to pixi env name ──────────────────────────────
-cuda_version_to_env() {
-    case "$1" in
-        11)       echo "cu11"    ;;
-        12)       echo "default" ;;
-        13)       echo "cu13"    ;;
-        cu11|cu13|default|dev|dev-cu11|dev-cu13) echo "$1" ;;
-        *)
-            echo "ERROR: unrecognised environment/CUDA version '$1'" >&2
-            echo "       Use 11, 12, 13 or a pixi env name (cu11, cu13, default, …)" >&2
-            exit 1
-            ;;
-    esac
-}
 
 # ── Parse command-line arguments ──────────────────────────────────────────────
 cli_env=""
@@ -125,11 +110,11 @@ ASSETS_DIR="${CRYOZETA_ASSETS_DIR:-${PROJECT_ROOT}/assets}"
 # ── Resolve pixi environment ─────────────────────────────────────────────────
 # Priority: CLI flag > PIXI_ENV (from activation) > CRYOZETA_CUDA > auto-detect
 if [ -n "$cli_env" ]; then
-    PIXI_ENV="$(cuda_version_to_env "$cli_env")"
+    PIXI_ENV="$(resolve_pixi_env "$cli_env")"
 elif [ -n "${PIXI_ENV:-}" ]; then
-    : # already set by env_setup.sh activation
+    PIXI_ENV="$(resolve_pixi_env "$PIXI_ENV")"
 elif [ -n "${CRYOZETA_CUDA:-}" ]; then
-    PIXI_ENV="$(cuda_version_to_env "$CRYOZETA_CUDA")"
+    PIXI_ENV="$(resolve_pixi_env "$CRYOZETA_CUDA")"
 else
     PIXI_ENV="$(detect_pixi_env "$gpu_ids")"
 fi
