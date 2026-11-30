@@ -61,11 +61,11 @@ cuda_version_to_env() {
     case "$1" in
         11)       echo "cu11"    ;;
         12)       echo "default" ;;
-        13)       echo "cu13"    ;;
-        cu11|cu13|default|dev|dev-cu11|dev-cu13) echo "$1" ;;
+        13)       if [ "$(uname -m)" = aarch64 ]; then echo "cu13-arm64"; else echo "cu13"; fi ;;
+        cu11|cu13|cu13-arm64|default|dev|dev-cu11|dev-cu13|dev-cu13-arm64) echo "$1" ;;
         *)
             echo "ERROR: unrecognised environment/CUDA version '$1'" >&2
-            echo "       Use 11, 12, 13 or a pixi env name (cu11, cu13, default, …)" >&2
+            echo "       Use 11, 12, 13 or a pixi env name (cu11, cu13, cu13-arm64, default, …)" >&2
             exit 1
             ;;
     esac

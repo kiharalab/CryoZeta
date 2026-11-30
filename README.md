@@ -80,6 +80,30 @@ The setup command:
 3. Downloads CryoZeta assets (weights + examples) from Hugging Face.
 4. Clones and builds [TEASER++](https://github.com/MIT-SPARK/TEASER-plusplus).
 
+#### ARM64 (NVIDIA DGX Spark, GH200 / GB200 Grace)
+
+On `aarch64` hosts, use the `cu13-arm64` environment. This environment
+uses the same versions as `cu13` (PyTorch 2.15.0+cu132, Triton 3.9.0, and
+CUDA 13.2), built for ARM64 (sbsa):
+
+```bash
+pixi run -e cu13-arm64 setup
+bash inference_demo.sh          # auto-selects cu13-arm64 on aarch64
+```
+
+- Use the `aarch64` Pixi build (`pixi-aarch64-unknown-linux-musl`).
+- If x86 machines share your home directory, install Pixi to a different
+  location for each architecture. Do not use a shared `~/.pixi/bin`.
+- A CUDA 13.0 driver is sufficient. CUDA minor-version compatibility lets
+  the CUDA 13.2 runtime operate on a CUDA 13.0 driver. DGX OS has a
+  CUDA 13.0 driver.
+- The host must have glibc 2.35 or newer (Ubuntu 22.04 or newer). The only
+  Python 3.12 aarch64 wheel of `open3d` requires glibc 2.35.
+- `biotite==1.0.1` has no aarch64 wheel. Thus `pixi install` builds it from
+  the source distribution.
+- We tested this setup on a DGX Spark (GB10, compute capability 12.1,
+  driver 580, Ubuntu 24.04) with the bundled example.
+
 If you need to download assets separately, run the `download-assets` task defined in `pyproject.toml`:
 
 ```bash
@@ -179,9 +203,11 @@ Available environments:
 | `default` | 12 | Default environment (CUDA 12.8) |
 | `cu11` | 11 | CUDA 11.8 with PyTorch 2.7.1 |
 | `cu13` | 13 | CUDA 13.2 for Blackwell GPUs |
+| `cu13-arm64` | 13 | CUDA 13.2 for ARM64 hosts (DGX Spark, Grace) |
 | `dev` | 12 | Development (CUDA 12 + linting tools) |
 | `dev-cu11` | 11 | Development (CUDA 11 + linting tools) |
 | `dev-cu13` | 13 | Development (CUDA 13 + linting tools) |
+| `dev-cu13-arm64` | 13 | Development (CUDA 13 ARM64 + linting tools) |
 
 ## Usage
 

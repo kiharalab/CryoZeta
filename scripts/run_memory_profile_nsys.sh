@@ -16,7 +16,7 @@ detect_pixi_env() {
     fi
     local major="${compute_cap%%.*}"
     if [ "$major" -ge 10 ] 2>/dev/null; then
-        echo "cu13"
+        if [ "$(uname -m)" = aarch64 ]; then echo "cu13-arm64"; else echo "cu13"; fi
     else
         echo "default"
     fi
