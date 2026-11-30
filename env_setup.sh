@@ -9,41 +9,22 @@
 # ── Customising the CUDA environment ─────────────────────────────────────────
 # Priority (highest → lowest):
 #   1. PIXI_ENVIRONMENT_NAME  – set automatically by `pixi shell -e <env>`
-#   2. CRYOZETA_CUDA           – user override, e.g. CRYOZETA_CUDA=11
-#      Accepted values: 11 → cu11, 12 → default (cu12), 13 → cu13,
-#                       or a pixi env name directly (cu11, cu13, default, …)
+#   2. CRYOZETA_CUDA           – 12 for cu12, 13 for default, or a Pixi environment name
 #   3. Auto-detection from GPU compute capability and driver version
 
 PROJECT_ROOT="${PIXI_PROJECT_ROOT:-$(cd "$(dirname "$0")" && pwd)}"
 
 . "$PROJECT_ROOT/scripts/detect_pixi_env.sh"
 
-# ── Map CRYOZETA_CUDA shorthand to pixi env name ─────────────────────────────
-cuda_version_to_env() {
-    case "$1" in
-        11)       echo "cu11"    ;;
-        12)       echo "default" ;;
-        13)       echo "cu13"    ;;
-        cu11|cu13|default|dev|dev-cu11|dev-cu13) echo "$1" ;;
-        *)
-            echo "WARNING: unrecognised CRYOZETA_CUDA='$1', falling back to auto-detect" >&2
-            detect_pixi_env "${CUDA_VISIBLE_DEVICES:-0}"
-            ;;
-    esac
-}
-
 # Determine PIXI_ENV with the documented priority order.
-if [ -n "$PIXI_ENVIRONMENT_NAME" ]; then
-    # 1. Pixi told us (e.g. `pixi shell -e cu11`)
-    export PIXI_ENV="$PIXI_ENVIRONMENT_NAME"
-elif [ -n "$CRYOZETA_CUDA" ]; then
-    # 2. User override via CRYOZETA_CUDA
-    export PIXI_ENV="$(cuda_version_to_env "$CRYOZETA_CUDA")"
+if [ -n "${PIXI_ENVIRONMENT_NAME:-}" ]; then
+    PIXI_ENV="$(cuda_version_to_env "$PIXI_ENVIRONMENT_NAME")" || return 1
+elif [ -n "${CRYOZETA_CUDA:-}" ]; then
+    PIXI_ENV="$(cuda_version_to_env "$CRYOZETA_CUDA")" || return 1
 else
-    # 3. Auto-detect from hardware
     PIXI_ENV=$(detect_pixi_env "${CUDA_VISIBLE_DEVICES:-0}") || return 1
-    export PIXI_ENV
 fi
+export PIXI_ENV
 
 # ── TEASER-plusplus ───────────────────────────────────────────────────────────
 export TEASERPP_DIR="${PROJECT_ROOT}/externals/TEASER-plusplus"

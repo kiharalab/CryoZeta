@@ -1,6 +1,6 @@
 [project]
 name = "cryozeta"
-version = "0.1.0"
+version = "0.2.0"
 description = "CryoZeta is a de novo macromolecular structure modeling tool that integrates cryo-EM density information with a diffusion-model-based structure prediction pipeline."
 readme = "README.md"
 authors = [
@@ -31,7 +31,10 @@ cryozeta-combine-stages = "cryozeta.runner.combine_stages:main"
 
 [tool.pixi.workspace]
 channels = ["nvidia", "pytorch", "conda-forge"]
-platforms = ["linux-64"]
+platforms = [
+    { name = "linux-64-cu12", platform = "linux-64", cuda = "12.8", linux = "4.18", glibc = "2.31" },
+    { name = "linux-64-cu13", platform = "linux-64", cuda = "13.2", linux = "4.18", glibc = "2.31" },
+]
 channel-priority = "disabled"
 license-file = "LICENSE"
 readme = "README.md"
@@ -48,10 +51,6 @@ build-teaser = { cmd = "test -f externals/TEASER-plusplus/build/libteaser.so || 
 setup = { cmd = "sh -c 'echo \"==> Detected PIXI_ENV: $PIXI_ENV\" && if [ \"$PIXI_ENV\" != \"default\" ]; then echo \"==> Installing environment: $PIXI_ENV\" && pixi install -e \"$PIXI_ENV\"; fi && echo \"==> Setup complete!\"'", depends-on = ["download-assets", "build-teaser"] }
 
 
-[tool.pixi.system-requirements]
-linux = "4.18"
-libc = { family = "glibc", version = "2.31" }
-
 [tool.pixi.dependencies]
 numpy = "<2.0.0"
 boost = ">=1.82"
@@ -59,28 +58,8 @@ libboost-devel = ">=1.82"
 eigen = "3.4.*"
 pybind11 = ">=2.12"
 
-[tool.pixi.feature.cu11.dependencies]
-cuda-version = "11.8.*"
-cudatoolkit = "11.8.*"
-gxx = ">=11,<12"
-gcc = ">=11,<12"
-cuda-nvcc = { version = "11.8.*", channel = "nvidia" }
-cuda-cudart-dev = { version = "11.8.*", channel = "nvidia" }
-libcusparse-dev = { version = "11.7.5.86.*", channel = "nvidia" }
-libcublas-dev = { version = "11.11.3.6.*", channel = "nvidia" }
-libcusolver-dev = { version = "11.4.1.48.*", channel = "nvidia" }
-cuda-cudart = { version = "11.8.89.*", channel = "nvidia" }
-cuda-cccl = { version = "11.8.89.*", channel = "nvidia" }
-libcublas = { version = "11.11.3.6.*", channel = "nvidia" }
-libcusolver = { version = "11.4.1.48.*", channel = "nvidia" }
-libcusparse = { version = "11.7.5.86.*", channel = "nvidia" }
-
-[tool.pixi.feature.cu11.pypi-dependencies]
-torch = { url = "https://download-r2.pytorch.org/whl/cu118/torch-2.7.1%2Bcu118-cp312-cp312-manylinux_2_28_x86_64.whl" }
-torchvision = { url = "https://download-r2.pytorch.org/whl/cu118/torchvision-0.22.1%2Bcu118-cp312-cp312-manylinux_2_28_x86_64.whl" }
-
-[tool.pixi.feature.cu11.system-requirements]
-cuda = "11.0"
+[tool.pixi.feature.cu12]
+platforms = ["linux-64-cu12"]
 
 [tool.pixi.feature.cu12.dependencies]
 cuda-version = { version = "12.8.*", channel = "nvidia" }
@@ -93,8 +72,8 @@ gcc = ">=13,<13.3"
 torch = { url = "https://download-r2.pytorch.org/whl/cu128/torch-2.11.0%2Bcu128-cp312-cp312-manylinux_2_28_x86_64.whl" }
 torchvision = { url = "https://download-r2.pytorch.org/whl/cu128/torchvision-0.26.0%2Bcu128-cp312-cp312-manylinux_2_28_x86_64.whl" }
 
-[tool.pixi.feature.cu12.system-requirements]
-cuda = "12.0"
+[tool.pixi.feature.cu13]
+platforms = ["linux-64-cu13"]
 
 [tool.pixi.feature.cu13.dependencies]
 cuda-version = { version = "13.2.*", channel = "nvidia" }
@@ -107,9 +86,6 @@ gcc = ">=15,<16"
 [tool.pixi.feature.cu13.pypi-dependencies]
 torch = { url = "https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl" }
 torchvision = { url = "https://download-r2.pytorch.org/whl/cu132/torchvision-0.29.1%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl" }
-
-[tool.pixi.feature.cu13.system-requirements]
-cuda = "13.0"
 
 [tool.pixi.pypi-dependencies]
 cryozeta = { path = ".", editable = true }
@@ -153,9 +129,9 @@ prek = ">=0.3.2"
 ruff = ">=0.12.0"
 
 [tool.pixi.environments]
-default = { features = ["cu12"], solve-group = "default" }
-cu11 = { features = ["cu11"], solve-group = "cu11" }
+default = { features = ["cu13"], solve-group = "cu13" }
+cu12 = { features = ["cu12"], solve-group = "cu12" }
 cu13 = { features = ["cu13"], solve-group = "cu13" }
-dev = { features = ["dev", "cu12"], solve-group = "default" }
-dev-cu11 = { features = ["dev", "cu11"], solve-group = "cu11" }
+dev = { features = ["dev", "cu13"], solve-group = "cu13" }
+dev-cu12 = { features = ["dev", "cu12"], solve-group = "cu12" }
 dev-cu13 = { features = ["dev", "cu13"], solve-group = "cu13" }

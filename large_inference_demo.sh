@@ -22,8 +22,8 @@ Usage: large_inference_demo.sh [OPTIONS]
 Run CryoZeta large complex inference pipeline (cycle prediction with stage-wise EM filtering).
 
 Options:
-  -e, --env ENV       Pixi environment name (cu11, cu13, default, …)
-                      or CUDA major version (11, 12, 13).
+  -e, --env ENV       Pixi environment name (default, cu12, cu13, …)
+                      or CUDA major version (12 or 13).
                       Overrides auto-detection and PIXI_ENV / CRYOZETA_CUDA.
   -g, --gpu IDS       Comma-separated GPU device IDs (e.g. "0", "0,1").
                       Default: 1
@@ -44,13 +44,13 @@ Options:
 
 Environment variables (lower priority than flags):
   PIXI_ENV            Pixi environment name (set by env_setup.sh activation).
-  CRYOZETA_CUDA       CUDA major version shorthand (11, 12, 13).
+  CRYOZETA_CUDA       CUDA major version shorthand (12 or 13).
   CRYOZETA_ASSETS_DIR Override the runtime assets directory.
   PIXI_PROJECT_ROOT   Override the project root used for defaults.
 
 Examples:
   bash large_inference_demo.sh                        # auto-detect everything
-  bash large_inference_demo.sh -e cu11 -g 1           # CUDA 11, GPU 1
+  bash large_inference_demo.sh -e cu12 -g 1           # CUDA 12, GPU 1
   bash large_inference_demo.sh --env 13 --gpu 2       # CUDA 13, GPU 2
   bash large_inference_demo.sh --example 2            # run entry at index 2
   bash large_inference_demo.sh --example 9ey0         # run entry named 9ey0
@@ -58,25 +58,10 @@ Examples:
   # Small multi-entity smoke test (9b0l: 805 residues, 5 entities)
   bash large_inference_demo.sh -i assets/examples/example.json \
       --max-residues-per-stage 600
-  CRYOZETA_CUDA=11 bash large_inference_demo.sh -g 1  # CUDA 11 via env var, GPU 1
+  CRYOZETA_CUDA=12 bash large_inference_demo.sh -g 1  # CUDA 12 via env var, GPU 1
 USAGE
 }
 
-
-# ── Map CUDA version shorthand to pixi env name ──────────────────────────────
-cuda_version_to_env() {
-    case "$1" in
-        11)       echo "cu11"    ;;
-        12)       echo "default" ;;
-        13)       echo "cu13"    ;;
-        cu11|cu13|default|dev|dev-cu11|dev-cu13) echo "$1" ;;
-        *)
-            echo "ERROR: unrecognised environment/CUDA version '$1'" >&2
-            echo "       Use 11, 12, 13 or a pixi env name (cu11, cu13, default, …)" >&2
-            exit 1
-            ;;
-    esac
-}
 
 # ── Parse command-line arguments ──────────────────────────────────────────────
 cli_env=""
@@ -136,7 +121,7 @@ ASSETS_DIR="${CRYOZETA_ASSETS_DIR:-${PROJECT_ROOT}/assets}"
 if [ -n "$cli_env" ]; then
     PIXI_ENV="$(cuda_version_to_env "$cli_env")"
 elif [ -n "${PIXI_ENV:-}" ]; then
-    : # already set by env_setup.sh activation
+    PIXI_ENV="$(cuda_version_to_env "$PIXI_ENV")"
 elif [ -n "${CRYOZETA_CUDA:-}" ]; then
     PIXI_ENV="$(cuda_version_to_env "$CRYOZETA_CUDA")"
 else

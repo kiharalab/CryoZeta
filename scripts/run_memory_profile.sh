@@ -4,25 +4,9 @@ set -e
 export CUDA_DEVICE_ORDER=PCI_BUS_ID
 export CUDA_VISIBLE_DEVICES=1  # <-- adjust based on nvidia-smi
 
-# ── Auto-detect pixi environment based on GPU ────────────────────────────────
-detect_pixi_env() {
-    local compute_cap
-    if ! command -v nvidia-smi >/dev/null 2>&1; then
-        echo "default"; return
-    fi
-    compute_cap=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | sort -t. -k1,1nr -k2,2nr | head -1 | tr -d '[:space:]')
-    if [ -z "$compute_cap" ]; then
-        echo "default"; return
-    fi
-    local major="${compute_cap%%.*}"
-    if [ "$major" -ge 10 ] 2>/dev/null; then
-        echo "cu13"
-    else
-        echo "default"
-    fi
-}
-
-PIXI_ENV=$(detect_pixi_env)
+# shellcheck source=/dev/null
+. "$(dirname -- "${BASH_SOURCE[0]}")/detect_pixi_env.sh"
+PIXI_ENV="$(detect_pixi_env "$CUDA_VISIBLE_DEVICES")"
 echo "==> Using pixi environment: ${PIXI_ENV}"
 
 CONDA_PREFIX="$(pwd)/.pixi/envs/${PIXI_ENV}"
@@ -32,13 +16,11 @@ if [ -x "${CONDA_PREFIX}/bin/ptxas" ]; then
     export TRITON_PTXAS_BLACKWELL_PATH="${CONDA_PREFIX}/bin/ptxas"
 fi
 
-PIXI_PREFIX="$(pixi run --frozen -e "${PIXI_ENV}" bash -c 'echo $CONDA_PREFIX')"
+PIXI_PREFIX="$(pixi run --frozen -e "${PIXI_ENV}" printenv CONDA_PREFIX)"
 export CUDA_HOME="${PIXI_PREFIX}"
 
 if [ -d "${CONDA_PREFIX}/lib" ]; then
-    export LD_LIBRARY_PATH="${CONDA_PREFIX}/lib:$LD_LIBRARY_PATH"
-elif [ -d "$(pwd)/.pixi/envs/dev/lib" ]; then
-    export LD_LIBRARY_PATH="$(pwd)/.pixi/envs/dev/lib:$LD_LIBRARY_PATH"
+    export LD_LIBRARY_PATH="${CONDA_PREFIX}/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 fi
 
 # ── Inference parameters (same as inference_demo.sh) ─────────────────────────
