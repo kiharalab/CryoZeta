@@ -26,7 +26,7 @@ Options:
                       or CUDA major version (11, 12, 13).
                       Overrides auto-detection and PIXI_ENV / CRYOZETA_CUDA.
   -g, --gpu IDS       Comma-separated GPU device IDs (e.g. "0", "0,1").
-                      Default: 1
+                      Default: 0
   -x, --example SEL   Select one entry from assets/examples/large_examples.json.
                       SEL can be a 0-based index (e.g. 0) or entry name (e.g. 9nb5).
                       Default: 0
@@ -113,7 +113,7 @@ done
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="${PIXI_PROJECT_ROOT:-${SCRIPT_DIR}}"
 . "$SCRIPT_DIR/scripts/detect_pixi_env.sh"
-gpu_ids="${cli_gpu:-1}"
+gpu_ids="${cli_gpu:-0}"
 ASSETS_DIR="${CRYOZETA_ASSETS_DIR:-${PROJECT_ROOT}/assets}"
 
 # ── Resolve pixi environment ─────────────────────────────────────────────────

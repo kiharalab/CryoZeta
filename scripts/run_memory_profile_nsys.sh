@@ -2,7 +2,7 @@
 set -e
 
 export CUDA_DEVICE_ORDER=PCI_BUS_ID
-export CUDA_VISIBLE_DEVICES=1  # <-- adjust based on nvidia-smi
+export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}"
 
 # ── Auto-detect pixi environment based on GPU ────────────────────────────────
 detect_pixi_env() {
