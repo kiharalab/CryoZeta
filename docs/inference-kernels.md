@@ -1,18 +1,43 @@
 # Inference kernels and baselines
 
-`cryozeta-inference` and `cryozeta-cycle-predict` default to pure Triton triangle attention and eligible BioKernels triangle multiplication. Pair-bias attention uses PyTorch. Existing invocations should drop the `--use_cuequivariance_*` flags. Measurements with cuEquivariance below are historical reference data.
+## Supported CUDA runtime
+
+CUDA inference requires **SM80+** and uses CUDA 13.2 by default. CUDA 12.8 is
+available as the `cu12` Pixi environment. CUDA 11 support has ended. The trunk
+uses BF16 or FP32, and diffusion conditioning and denoising use FP32 with CUDA
+autocast disabled. See the [setup instructions](../README.md#setup).
+
+cuEquivariance (cuEq) has been removed from the inference backends and dependency
+sets. Remove `--use_cuequivariance_*` flags from existing commands. Tables that
+contain cuEq report historical benchmarks from earlier revisions.
+
+## Backend options
+
+`cryozeta-inference` and `cryozeta-cycle-predict` default to pure Triton triangle
+attention and eligible BioKernels triangle multiplication. Pair-bias attention
+uses PyTorch by default.
 
 | Option | Default | Eligible calls |
 | --- | --- | --- |
-| `--infer_setting.triangle_attention_backend triton` | `triton` | Pure Triton triangle attention in eager FP16/BF16 CUDA inference on SM80 or later. The kernel checks Q/K/V and bias shapes at runtime. The tuned 1,980-token path uses A6000 and Triton 3.9.0. |
+| `--infer_setting.triangle_attention_backend triton` | `triton` | Pure Triton triangle attention in eager BF16 CUDA inference on SM80 or later. The kernel checks Q/K/V and bias shapes at runtime. The tuned 1,980-token path uses A6000 and Triton 3.9.0. |
 | `--infer_setting.triangle_attention_backend default` | `triton` | Bounded native PyTorch triangle attention. |
-| `--infer_setting.triangle_attention_backend fpf_k2b` | `triton` | FlashPairformer K2B for BF16 with 1,980 tokens, four heads, and head width 32 on RTX A6000 with PyTorch `2.15.0+cu132`. |
-| `--infer_setting.use_fpf_trimul true` | `false` | FlashPairformer TriMul v4 for BF16 at 1,980 tokens and 128 channels on the same A6000 stack. This is tried before BioKernels when enabled. |
-| `--infer_setting.use_biokernels_trimul true` | `true` | Forward-only BioKernels TriMul with bounded contraction and strided LayerNorm on RTX A6000 with PyTorch `2.15.0+cu132`. This selects contiguous single-example pair activations with 128 input and hidden channels, 128–4,096 tokens, and BF16 CUDA autocast. |
-| `--infer_setting.use_triton_confidence_transition true` | `false` | FP32 confidence pair Transition on SM86 with 128 channels and a 4× expansion in eager CUDA inference. Requires `--infer_setting.use_confidence_head true` to run. |
-| `--infer_setting.transition_chunk_budget_mib 1024` | `0` | Fixed per-chunk budget for the normalized input and two hidden projections in native CUDA Transition. `0` uses the existing chunking rules. The budget excludes the output, temporary workspaces, and other live model tensors. |
+| `--infer_setting.triangle_attention_backend fpf_k2b` | `triton` | FlashPairformer K2B for BF16 with 1,980 tokens, four heads, and head width 32 on SM80 or newer with PyTorch `2.15.0+cu132`, subject to the vendored backend's support checks. |
+| `--infer_setting.use_fpf_trimul true` | `false` | FlashPairformer TriMul v4 for BF16 at 1,980 tokens and 128 channels on the same CUDA stack, subject to an available vendored launch configuration. This is tried before BioKernels when enabled. |
+| `--infer_setting.use_biokernels_trimul true` | `true` | Existing BioKernels BF16 backend for its qualified CUDA and input configurations. |
+| `--infer_setting.use_triton_trimul true` | `false` | Streamed Triton TriMul on SM80 or newer for contiguous single-example pair activations with 128 input and hidden channels, at least 128 tokens, and BF16 CUDA autocast. |
+| `--infer_setting.use_triton_confidence_transition true` | `false` | FP32 confidence pair Transition on SM80 or newer with 128 channels and a 4× expansion in eager CUDA inference. Requires `--infer_setting.use_confidence_head true` to run. |
+| `--infer_setting.transition_chunk_budget_mib 1024` | `0` | Enables the budgeted Triton Transition on supported eager CUDA inputs, including both FP32 pair conditioning transitions with fused residuals. The Triton gate workspace is capped at 32 MiB. The budget excludes outputs and other live model tensors. |
+| `--infer_setting.use_triton_opm_projection true` | `false` | Runs fused BF16 input projections and Triton contraction for supported OpenFold OPM shapes. |
+| `--infer_setting.use_tiled_opm_projection true` | `false` | Tier 1. Uses 32-sequence PyTorch input projections for eligible large BF16 point–residue OPM calls. Changing the GEMM row count changes rounding. |
+| `--infer_setting.use_triton_pair_bias true` | `false` | Enables Triton pair-bias projection and streaming attention for supported BF16 trunk calls. |
+| `--infer_setting.use_triton_triangle_pair_bias true` | `false` | Tier 1. Streams the triangle bias and the residual updates for eligible BF16 triangle attention calls. |
+| `--infer_setting.use_triton_point_residue true` | `false` | Fuses gated reductions, projection and residual accumulation for eligible point–residue updates. |
+| `--infer_setting.use_triton_msa_weighted_averaging true` | `false` | Enables query-tiled Triton MSA pair weighted averaging for supported BF16 calls. |
+| `--infer_setting.use_triton_pair_recycling true` | `false` | Fuses the residue pair recycling projection and residual for eligible calls. |
 
 Calls outside the selected kernels' supported configurations use PyTorch. The flags also apply to each stage of `cryozeta-cycle-predict`. Changing attention or multiplication backends can change floating-point results and fitted-model rankings.
+
+With `use_tiled_opm_projection` disabled, OPM uses the full PyTorch LayerNorm and input GEMMs. The residual still updates one tile at a time with the same contraction and output projection shapes. On RTX 5090 with PyTorch `2.15.0+cu132`, synthetic BF16 `[1025, 1024, 256]` projections to 128 channels had about 26.8% different BF16 bit patterns with sequence tiling, a maximum absolute difference of 0.03125, and relative L2 error of about 0.00215. Additional peak allocation during the input projection was about 2,058 MiB for the default full projection and 577 MiB for tiling with contiguous input, and 3,083 MiB and 609 MiB with a transposed input. Those figures exclude OPM contraction and the rest of inference.
 
 ## BioKernels forward triangle multiplication
 
@@ -36,13 +61,14 @@ On Dove (RTX A6000, PyTorch `2.15.0+cu132`), the three-backend replay uses the n
 | 4,096 | cuEquivariance | 312.27 / 322.06 | 24.00 / 24.00 | 0.581% / 0.643% |
 | 4,096 | BioKernels | 416.24 / 421.52 | 8.26 / 8.26 | 0.053% / 0.070% |
 
-### 9BH4 checkpoint inference
+### Historical 9BH4 checkpoint inference
 
 For the native PyTorch backend arm, use the same checkpoint and sampling options with these flags:
 
 ```sh
 --infer_setting.triangle_attention_backend default \
 --infer_setting.use_biokernels_trimul false \
+--infer_setting.use_triton_trimul false \
 --infer_setting.use_fpf_trimul false \
 --infer_setting.use_confidence_head false
 ```
@@ -64,7 +90,7 @@ All four runs used the same checkpoint, input, seed 101, one recycle, and five d
 
 The highest-ranked comparisons pair each run's own top export. The native PyTorch and cuEq-free arms selected the same diffusion sample. For comparison with cuEquivariance, the isolated and cuEq-free BioKernels arms had same-sample aligned ranges of 0.030–0.073 and 0.045–0.092 Å, respectively. Their top exports differed from cuEquivariance's by 0.864 and 0.982 Å after alignment and by 64.213 and 67.271 Å in the original map frame. Larger token counts were tested at the operator level.
 
-The default configuration after cuEquivariance removal was rerun on Dove with a guard that rejects all cuEquivariance package lookups and imports. It completed 200 BioKernels TriMul and 1,600 Triton triangle attention calls in 545.84 s feature-to-export, with 20,770.92 MiB allocated and 28,384 MiB reserved. Its coordinates and complete output directory matched the earlier cuEq-free arm exactly. An 8T5O CLI smoke test also completed on the A6000 with PyTorch `2.7.1+cu118`.
+The default configuration after cuEquivariance removal was rerun on Dove with a guard that rejects all cuEquivariance package lookups and imports. It completed 200 BioKernels TriMul and 1,600 Triton triangle attention calls in 545.84 s feature-to-export, with 20,770.92 MiB allocated and 28,384 MiB reserved. Its coordinates and complete output directory matched the earlier cuEq-free arm exactly.
 
 A second controlled comparison held cuEquivariance triangle attention and pair-bias attention fixed while replacing only native, in-place PyTorch TriMul with BioKernels. Feature-to-export time fell from 663.39 to 583.73 s. Peak allocated was 20,769.23 versus 20,770.92 MiB and peak reserved was 28,494 versus 28,384 MiB. Same-sample all-atom RMSD after alignment was 0.034–0.068 Å. The top TEASER fit changed from sample 3 to sample 0, with `recall_ccmask_ca` changing from 0.8038 to 0.7886. Comparing the two top exports gave 0.869 Å after alignment and 64.302 Å in the original map frame.
 

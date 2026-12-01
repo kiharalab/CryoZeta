@@ -170,6 +170,7 @@ def try_trimul(module, z, mask, *, residual):
         or z.numel() != z.shape[-2] ** 2 * 128
         or not 128 <= z.shape[-2] <= 4096
         or z.shape[-1] != 128
+        or module.c_z != 128
         or module.c_hidden != 128
         or not z.is_cuda
         or not z.is_contiguous()

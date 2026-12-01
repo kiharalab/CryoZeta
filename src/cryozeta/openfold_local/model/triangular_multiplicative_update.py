@@ -23,6 +23,7 @@ from cryozeta.openfold_local.model.primitives import LayerNorm, Linear
 from cryozeta.openfold_local.utils.precision_utils import is_fp16_enabled
 from cryozeta.openfold_local.utils.tensor_utils import permute_final_dims
 
+
 class BaseTriangleMultiplicativeUpdate(nn.Module, ABC):
     """
     Implements Algorithms 11 and 12.
@@ -416,14 +417,38 @@ class TriangleMultiplicativeUpdate(BaseTriangleMultiplicativeUpdate):
             if result is not None:
                 return result
 
-        if getattr(self, "use_biokernels_trimul", False) and not self.training and z.is_cuda:
+        if (
+            getattr(self, "use_triton_trimul", False)
+            and not self.training
+            and z.is_cuda
+        ):
+            from cryozeta.kernels.triton_trimul import try_trimul
+
+            result = try_trimul(
+                self,
+                z,
+                mask,
+                inplace=inplace_safe,
+                residual=inplace_safe and _add_with_inplace,
+            )
+            if result is not None:
+                return result
+
+        if (
+            getattr(self, "use_biokernels_trimul", False)
+            and not self.training
+            and z.is_cuda
+        ):
             try:
                 from cryozeta.kernels.biokernels_trimul import try_trimul
             except (ImportError, OSError):
                 pass
             else:
                 result = try_trimul(
-                    self, z, mask, residual=inplace_safe and _add_with_inplace
+                    self,
+                    z,
+                    mask,
+                    residual=inplace_safe and _add_with_inplace,
                 )
                 if result is not None:
                     return result

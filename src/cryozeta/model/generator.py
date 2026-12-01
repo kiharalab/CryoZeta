@@ -88,7 +88,7 @@ def sample_diffusion(
     input_feature_dict: dict[str, Any],
     s_inputs: torch.Tensor,
     s_trunk: torch.Tensor,
-    z_trunk: torch.Tensor,
+    z_trunk: torch.Tensor | None,
     noise_schedule: torch.Tensor,
     N_sample: int = 1,
     gamma0: float = 0.8,
@@ -100,6 +100,7 @@ def sample_diffusion(
     attn_chunk_size: int | None = None,
     pair_bias_cache_mib: int = 0,
     cache_atom_conditioning: bool = False,
+    cached_pair_z: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Implements Algorithm 18 in AF3.
     It performances denoising steps from time 0 to time T.
@@ -126,6 +127,7 @@ def sample_diffusion(
         attn_chunk_size (Optional[int]): Chunk size for attention operation. Defaults to None.
         pair_bias_cache_mib (int): Memory budget for reusable token attention biases, in MiB.
         cache_atom_conditioning (bool): Reuse reference atom features across diffusion steps.
+        cached_pair_z (torch.Tensor, optional): Pair conditioning precomputed by the caller.
 
     Returns:
         torch.Tensor: the denoised coordinates of x in inference stage
@@ -139,11 +141,16 @@ def sample_diffusion(
     # Pre-compute pair conditioning once (invariant across all denoising steps).
     # This avoids recomputing the [N_token, N_token, 2*c_z] cat + projection
     # 200 times, saving ~2GB peak VRAM per step at N=2000.
-    cached_pair_z = denoise_net.compute_pair_conditioning(
-        z_trunk=z_trunk,
-        input_feature_dict=input_feature_dict,
-        inplace_safe=inplace_safe,
-    )
+    if cached_pair_z is None:
+        if z_trunk is None:
+            raise ValueError(
+                "Diffusion sampling requires trunk pair features or cached conditioning."
+            )
+        cached_pair_z = denoise_net.compute_pair_conditioning(
+            z_trunk=z_trunk,
+            input_feature_dict=input_feature_dict,
+            inplace_safe=inplace_safe,
+        )
 
     denoise_options = {}
     if noise_schedule.numel() > 2 and (N_sample == 1 or diffusion_chunk_size == 1):

@@ -1,18 +1,4 @@
-"""Inference-only fused LayerNorm + Transition (AF3 Algorithm 11) for CUDA rows.
-
-One kernel computes, per row tile, the LayerNorm, both c_in -> n*c_in
-projections, the silu(a) * b gate, and the n*c_in -> c_in output projection,
-accumulating in FP32 with TF32x3 inputs on SM86. Only the output is stored,
-so the two hidden projection tiles stay inside the kernel.
-
-Weights are read in their original contiguous layouts (``wa``/``wb`` are
-[H, CIN], ``wo`` is [CIN, H]); tiles load in native memory order and are
-transposed in-register with ``tl.trans``, so no repacking copies are needed.
-
-Only inference-shaped inputs are eligible: CUDA FP32 residency everywhere,
-no autograd, and dimensions the FP32 dots support. Anything else returns
-``None`` and the caller falls back to the reference PyTorch implementation.
-"""
+"""CUDA inference kernels for the gated Transition in AF3 Algorithm 11."""
 
 import logging
 import math
@@ -32,11 +18,251 @@ except ImportError:  # pragma: no cover - triton ships with CUDA torch builds
 
 
 _logger = logging.getLogger(__name__)
-
-# Compilation depends on the channel dimensions as well as the tile settings.
 _failed_configs = set()
+_MAX_GATE_BYTES = 32 * 1024**2
 
 if triton is not None:
+
+    @triton.jit
+    def _transition_load(x_ptr, m, k, valid_m, CIN: tl.constexpr):
+        return tl.load(
+            x_ptr + m[:, None] * CIN + k[None, :],
+            valid_m[:, None] & (k[None, :] < CIN),
+            other=0.0,
+        ).to(tl.float32)
+
+    @triton.jit
+    def _transition_stats(x, k, eps, CIN: tl.constexpr, LEGACY_RSTD: tl.constexpr):
+        mean = tl.sum(x, axis=1) / CIN
+        centered = tl.where(k[None, :] < CIN, x - mean[:, None], 0.0)
+        var = tl.sum(centered * centered, axis=1) / CIN
+        if LEGACY_RSTD:
+            rstd = 1.0 / tl.sqrt(var + eps)
+        else:
+            rstd = tl.rsqrt(var + eps)
+        return centered, mean, rstd
+
+    @triton.jit
+    def _transition_affine(
+        centered, rstd, ln_w_ptr, ln_b_ptr, k, CIN: tl.constexpr, X_DTYPE: tl.constexpr
+    ):
+        # OpenFold LayerNorm uses the activation dtype for its affine parameters.
+        weight = tl.load(ln_w_ptr + k, k < CIN, other=0.0).to(X_DTYPE).to(tl.float32)
+        bias = tl.load(ln_b_ptr + k, k < CIN, other=0.0).to(X_DTYPE).to(tl.float32)
+        y = centered * rstd[:, None] * weight[None, :] + bias[None, :]
+        return tl.where(k[None, :] < CIN, y, 0.0).to(X_DTYPE)
+
+    @triton.jit
+    def _transition_normalize(
+        x_ptr,
+        ln_w_ptr,
+        ln_b_ptr,
+        m,
+        k,
+        valid_m,
+        eps,
+        CIN: tl.constexpr,
+        LEGACY_RSTD: tl.constexpr = False,
+    ):
+        x = _transition_load(x_ptr, m, k, valid_m, CIN)
+        centered, _, rstd = _transition_stats(x, k, eps, CIN, LEGACY_RSTD)
+        return _transition_affine(
+            centered, rstd, ln_w_ptr, ln_b_ptr, k, CIN, x_ptr.dtype.element_ty
+        )
+
+    @triton.jit
+    def _transition_up_tile(
+        xn,
+        weight_ptr,
+        n,
+        k,
+        CIN: tl.constexpr,
+        H: tl.constexpr,
+        DOT_DTYPE: tl.constexpr,
+        acc=None,
+    ):
+        offsets = n[:, None] * CIN + k[None, :]
+        mask = (n[:, None] < H) & (k[None, :] < CIN)
+        weight = tl.load(weight_ptr + offsets, mask, other=0.0).to(DOT_DTYPE)
+        return tl.dot(xn, tl.trans(weight), acc, input_precision="tf32x3")
+
+    @triton.jit
+    def _transition_gate(a, b, DOT_DTYPE: tl.constexpr):
+        # The PyTorch BF16 linears, SiLU and multiply each round their output.
+        a_fp32 = a.to(DOT_DTYPE).to(tl.float32)
+        b_fp32 = b.to(DOT_DTYPE).to(tl.float32)
+        silu = (a_fp32 * tl.sigmoid(a_fp32)).to(DOT_DTYPE)
+        return (silu.to(tl.float32) * b_fp32).to(DOT_DTYPE)
+
+    @triton.jit(do_not_specialize=["rows", "row_start"])
+    def _transition_gate_kernel(
+        x_ptr,
+        ln_w_ptr,
+        ln_b_ptr,
+        wa_ptr,
+        wb_ptr,
+        gate_ptr,
+        rows,
+        row_start,
+        eps,
+        CIN: tl.constexpr,
+        KP2: tl.constexpr,
+        H: tl.constexpr,
+        BM: tl.constexpr,
+        BN: tl.constexpr,
+        PRE_NORMALIZED: tl.constexpr = False,
+    ):
+        m = tl.program_id(0) * BM + tl.arange(0, BM)
+        n = tl.program_id(1) * BN + tl.arange(0, BN)
+        k = tl.arange(0, KP2)
+        # The input row offset can exceed 2**31 elements for large pair tensors.
+        absolute_m = row_start + m.to(tl.int64)
+        dot_dtype: tl.constexpr = gate_ptr.dtype.element_ty
+        if PRE_NORMALIZED:
+            xn = _transition_load(x_ptr, absolute_m, k, m < rows, CIN).to(dot_dtype)
+            a = _transition_up_tile(xn, wa_ptr, n, k, CIN, H, dot_dtype)
+            b = _transition_up_tile(xn, wb_ptr, n, k, CIN, H, dot_dtype)
+        elif dot_dtype == tl.float32 and KP2 > 128:
+            # Keep only the row statistics across the K loop to avoid spilling
+            # wide TF32x3 operands. Each normalized slice feeds both projections.
+            x = _transition_load(x_ptr, absolute_m, k, m < rows, CIN)
+            _, mean, rstd = _transition_stats(x, k, eps, CIN, False)
+            a = tl.zeros((BM, BN), dtype=tl.float32)
+            b = tl.zeros((BM, BN), dtype=tl.float32)
+            for k_start in range(0, CIN, 32):
+                tile_k = k_start + tl.arange(0, 32)
+                x_tile = _transition_load(x_ptr, absolute_m, tile_k, m < rows, CIN)
+                xn = _transition_affine(
+                    x_tile - mean[:, None],
+                    rstd,
+                    ln_w_ptr,
+                    ln_b_ptr,
+                    tile_k,
+                    CIN,
+                    dot_dtype,
+                )
+                a = _transition_up_tile(xn, wa_ptr, n, tile_k, CIN, H, dot_dtype, a)
+                b = _transition_up_tile(xn, wb_ptr, n, tile_k, CIN, H, dot_dtype, b)
+        else:
+            xn = _transition_normalize(
+                x_ptr, ln_w_ptr, ln_b_ptr, absolute_m, k, m < rows, eps, CIN
+            ).to(dot_dtype)
+            a = _transition_up_tile(xn, wa_ptr, n, k, CIN, H, dot_dtype)
+            b = _transition_up_tile(xn, wb_ptr, n, k, CIN, H, dot_dtype)
+        g = _transition_gate(a, b, dot_dtype)
+        tl.store(
+            gate_ptr + m[:, None] * H + n[None, :],
+            g,
+            (m[:, None] < rows) & (n[None, :] < H),
+        )
+
+    @triton.jit(do_not_specialize=["rows", "row_start"])
+    def _relu_transition_up_kernel(
+        x_ptr,
+        ln_w_ptr,
+        ln_b_ptr,
+        weight_ptr,
+        bias_ptr,
+        hidden_ptr,
+        rows,
+        row_start,
+        eps,
+        CIN: tl.constexpr,
+        KP2: tl.constexpr,
+        H: tl.constexpr,
+        BM: tl.constexpr,
+        BN: tl.constexpr,
+    ):
+        m = tl.program_id(0) * BM + tl.arange(0, BM)
+        n = tl.program_id(1) * BN + tl.arange(0, BN)
+        k = tl.arange(0, KP2)
+        absolute_m = row_start + m.to(tl.int64)
+        dot_dtype: tl.constexpr = hidden_ptr.dtype.element_ty
+        if dot_dtype == tl.float32 and KP2 > 128:
+            x = _transition_load(x_ptr, absolute_m, k, m < rows, CIN)
+            _, mean, rstd = _transition_stats(x, k, eps, CIN, False)
+            acc = tl.zeros((BM, BN), dtype=tl.float32)
+            for k_start in range(0, CIN, 32):
+                tile_k = k_start + tl.arange(0, 32)
+                x_tile = _transition_load(x_ptr, absolute_m, tile_k, m < rows, CIN)
+                xn = _transition_affine(
+                    x_tile - mean[:, None],
+                    rstd,
+                    ln_w_ptr,
+                    ln_b_ptr,
+                    tile_k,
+                    CIN,
+                    x_ptr.dtype.element_ty,
+                ).to(dot_dtype)
+                acc = _transition_up_tile(
+                    xn, weight_ptr, n, tile_k, CIN, H, dot_dtype, acc
+                )
+        else:
+            xn = _transition_normalize(
+                x_ptr, ln_w_ptr, ln_b_ptr, absolute_m, k, m < rows, eps, CIN
+            ).to(dot_dtype)
+            acc = _transition_up_tile(xn, weight_ptr, n, k, CIN, H, dot_dtype)
+        bias = tl.load(bias_ptr + n, n < H, other=0).to(dot_dtype).to(tl.float32)
+        projected = (acc + bias[None, :]).to(dot_dtype)
+        # A comparison preserves NaNs and signed zeros as in torch.relu.
+        hidden = tl.where(projected < 0, 0, projected)
+        tl.store(
+            hidden_ptr + m[:, None] * H + n[None, :],
+            hidden,
+            (m[:, None] < rows) & (n[None, :] < H),
+        )
+
+    @triton.jit(do_not_specialize=["rows", "row_start"])
+    def _transition_down_kernel(
+        gate_ptr,
+        wo_ptr,
+        out_ptr,
+        rows,
+        row_start,
+        CIN: tl.constexpr,
+        H: tl.constexpr,
+        BM: tl.constexpr,
+        BN: tl.constexpr,
+        BK: tl.constexpr,
+        ADD_RESIDUAL: tl.constexpr,
+        bias_ptr=None,
+        mask_ptr=None,
+    ):
+        m = tl.program_id(0) * BM + tl.arange(0, BM)
+        n = tl.program_id(1) * BN + tl.arange(0, BN)
+        k = tl.arange(0, BK)
+        acc = tl.zeros((BM, BN), dtype=tl.float32)
+        dot_dtype: tl.constexpr = gate_ptr.dtype.element_ty
+        for k_start in range(0, H, BK):
+            h = k_start + k
+            g = tl.load(
+                gate_ptr + m[:, None] * H + h[None, :],
+                (m[:, None] < rows) & (h[None, :] < H),
+                other=0.0,
+            )
+            wo = tl.load(
+                wo_ptr + n[:, None] * H + h[None, :],
+                (n[:, None] < CIN) & (h[None, :] < H),
+                other=0.0,
+            ).to(dot_dtype)
+            acc = tl.dot(g, tl.trans(wo), acc, input_precision="tf32x3")
+        out_rows = row_start + m.to(tl.int64)
+        destination = out_ptr + out_rows[:, None] * CIN + n[None, :]
+        valid = (m[:, None] < rows) & (n[None, :] < CIN)
+        if bias_ptr is not None:
+            bias = tl.load(bias_ptr + n, n < CIN, other=0).to(dot_dtype).to(tl.float32)
+            acc += bias[None, :]
+        result = acc.to(dot_dtype)
+        if mask_ptr is not None:
+            mask = tl.load(mask_ptr + out_rows, m < rows, other=0).to(tl.float32)
+            result = result.to(tl.float32) * mask[:, None]
+            if mask_ptr.dtype.element_ty != tl.float32:
+                result = result.to(dot_dtype)
+        if ADD_RESIDUAL:
+            result = tl.load(destination, valid, other=0.0).to(tl.float32) + result.to(
+                tl.float32
+            )
+        tl.store(destination, result, valid)
 
     @triton.jit(do_not_specialize=["rows"])
     def _fused_transition_kernel(
@@ -55,73 +281,29 @@ if triton is not None:
         BM: tl.constexpr,
         BN: tl.constexpr,
     ):
-        # One CTA owns BM rows and the full CIN output width: each row's
-        # LayerNorm and every hidden projection are computed exactly once.
-        pid = tl.program_id(0)
-        offs_m = pid * BM + tl.arange(0, BM)
-        offs_k = tl.arange(0, KP2)
-        mask_m = offs_m < rows
-        mask_k = offs_k < CIN
-
-        x = tl.load(
-            x_ptr + offs_m[:, None] * CIN + offs_k[None, :],
-            mask=mask_m[:, None] & mask_k[None, :],
-            other=0.0,
+        # Confidence's original single-CTA path consumes each gate tile in registers.
+        m = tl.program_id(0).to(tl.int64) * BM + tl.arange(0, BM)
+        k = tl.arange(0, KP2)
+        xn = _transition_normalize(
+            x_ptr, ln_w_ptr, ln_b_ptr, m, k, m < rows, eps, CIN, LEGACY_RSTD=True
         )
-
-        # LayerNorm over the full row: the reduction dim CIN fits in one tile.
-        mean = tl.sum(x, axis=1) / CIN
-        xc = tl.where(mask_k[None, :], x - mean[:, None], 0.0)
-        var = tl.sum(xc * xc, axis=1) / CIN
-        rstd = 1.0 / tl.sqrt(var + eps)
-        ln_w = tl.load(ln_w_ptr + offs_k, mask=mask_k, other=0.0)
-        ln_b = tl.load(ln_b_ptr + offs_k, mask=mask_k, other=0.0)
-        xn = xc * rstd[:, None] * ln_w[None, :] + ln_b[None, :]
-        xn = tl.where(mask_k[None, :], xn, 0.0)
-
-        offs_n = tl.arange(0, BN)
-
         acc = tl.zeros((BM, KP2), dtype=tl.float32)
-        for n0 in range(0, H, BN):
-            rows_h = n0 + offs_n
-            mask_h = rows_h < H
-            # Serialize the up-projection live ranges: the wa tile is consumed
-            # by its dot and dead before the wb tile is loaded, halving peak
-            # shared memory / register pressure inside the loop. Both weights
-            # are [H, CIN] row-major, so these native-order loads are coalesced
-            # along CIN; tl.trans costs no memory traffic.
-            wa_tile = tl.load(
-                wa_ptr + rows_h[:, None] * CIN + offs_k[None, :],
-                mask=mask_h[:, None] & mask_k[None, :],
+        for n_start in range(0, H, BN):
+            n = n_start + tl.arange(0, BN)
+            a = _transition_up_tile(xn, wa_ptr, n, k, CIN, H, tl.float32)
+            b = _transition_up_tile(xn, wb_ptr, n, k, CIN, H, tl.float32)
+            g = _transition_gate(a, b, tl.float32)
+            wo = tl.load(
+                wo_ptr + k[:, None] * H + n[None, :],
+                (k[:, None] < CIN) & (n[None, :] < H),
                 other=0.0,
             )
-            a = tl.dot(xn, tl.trans(wa_tile), input_precision="tf32x3")
-            wb_tile = tl.load(
-                wb_ptr + rows_h[:, None] * CIN + offs_k[None, :],
-                mask=mask_h[:, None] & mask_k[None, :],
-                other=0.0,
-            )
-            b = tl.dot(xn, tl.trans(wb_tile), input_precision="tf32x3")
-            g = a * tl.sigmoid(a) * b
-            # wo is [CIN, H] row-major; the native-order tile is [KP2, BN]
-            # (coalesced along H) and transposes to the [BN, KP2] operand.
-            wo_tile = tl.load(
-                wo_ptr + offs_k[:, None] * H + rows_h[None, :],
-                mask=mask_k[:, None] & mask_h[None, :],
-                other=0.0,
-            )
-            acc = tl.dot(g, tl.trans(wo_tile), acc, input_precision="tf32x3")
-
+            acc = tl.dot(g, tl.trans(wo), acc, input_precision="tf32x3")
         tl.store(
-            out_ptr + offs_m[:, None] * CIN + offs_k[None, :],
+            out_ptr + m[:, None] * CIN + k[None, :],
             acc,
-            mask=mask_m[:, None] & mask_k[None, :],
+            (m[:, None] < rows) & (k[None, :] < CIN),
         )
-
-
-# This tile avoided register spills on the 9BH4 checkpoint replay.
-_SM86_TF32X3_TILE = (16, 32, 4)
-_NUM_STAGES = 1
 
 
 def try_fused_transition(
@@ -132,14 +314,21 @@ def try_fused_transition(
     wb: torch.Tensor,
     wo: torch.Tensor,
     eps: float,
+    *,
+    chunk_budget_bytes: int | None = None,
+    add_residual_inplace: bool = False,
+    use_hybrid_bf16: bool = False,
 ) -> torch.Tensor | None:
-    """Run the fused FP32 Transition on contiguous CUDA rows, or decline.
+    """Run an eager CUDA Transition or decline unsupported calls.
 
-    Returns ``None`` for anything outside the supported envelope (wrong
-    device/dtype/layout, autograd or compile activity, unsupported sizes, or
-    a tile configuration that previously failed on this device); the caller
-    then uses the reference PyTorch path. Raises ``ValueError`` only for a
-    non-finite or negative ``eps``.
+    A positive budget enables the tiled pair of kernels. Only the gated hidden
+    values for one row chunk are written to scratch. Scratch is bounded by the
+    budget and 32 MiB, with a minimum of one row. Each weight tile is cast on
+    load as needed.
+    The optional confidence route uses single-kernel FP32 fusion without scratch.
+    The chunked route can add its output to a private input buffer in place.
+    The experimental BF16 route uses PyTorch LayerNorm and output GEMM around
+    the Triton gated projection.
     """
     if not math.isfinite(eps) or eps < 0:
         raise ValueError(f"LayerNorm eps must be finite and >= 0, got {eps}")
@@ -148,81 +337,347 @@ def try_fused_transition(
         or not x.is_cuda
         or torch.is_grad_enabled()
         or torch.compiler.is_compiling()
-        or torch.is_autocast_enabled("cuda")
         or x.dim() != 2
-        or x.dtype != torch.float32
+        or x.dtype not in (torch.float32, torch.bfloat16)
         or not x.is_contiguous()
     ):
         return None
     rows, c_in = x.shape
     if (
         rows == 0
-        or not 0 < c_in <= 256
-        or rows * c_in >= 2**31  # int32 row indexing inside the kernel
+        or not 0 < c_in <= 384
         or ln_weight.shape != (c_in,)
         or ln_bias.shape != (c_in,)
         or wa.dim() != 2
+        or not 0 < wa.shape[0] <= 1536
         or wa.shape[1] != c_in
         or wb.shape != wa.shape
-        or wo.dim() != 2
-        or wo.shape[0] != c_in
-        or wo.shape[1] != wa.shape[0]
+        or wo.shape != (c_in, wa.shape[0])
     ):
         return None
     h = wa.shape[0]
-    if h == 0 or h * c_in >= 2**31:
-        return None
-    for weight in (ln_weight, ln_bias, wa, wb, wo):
-        if (
-            weight.dtype != torch.float32
-            or weight.device != x.device
-            or not weight.is_contiguous()
-        ):
+    dot_dtype = x.dtype
+    autocast = torch.is_autocast_enabled("cuda")
+    if autocast:
+        dot_dtype = torch.get_autocast_dtype("cuda")
+        if dot_dtype != torch.bfloat16:
             return None
-    if torch.cuda.get_device_capability(x.device) != (8, 6):
+    projection_dtypes = (torch.float32, torch.bfloat16) if autocast else (dot_dtype,)
+    norm_dtypes = (torch.float32, x.dtype)
+    if (
+        any(weight.dtype not in projection_dtypes for weight in (wa, wb, wo))
+        or any(weight.dtype not in norm_dtypes for weight in (ln_weight, ln_bias))
+        or any(
+            weight.device != x.device or not weight.is_contiguous()
+            for weight in (ln_weight, ln_bias, wa, wb, wo)
+        )
+    ):
+        return None
+    if torch.cuda.get_device_capability(x.device)[0] < 8:
+        return None
+    chunked = chunk_budget_bytes is not None
+    if chunked:
+        if chunk_budget_bytes <= 0:
+            return None
+    elif c_in > 256 or x.dtype != torch.float32 or autocast or add_residual_inplace:
         return None
 
-    kp2 = max(16, triton.next_power_of_2(c_in))
-    bm, bn, num_warps = _SM86_TF32X3_TILE
-    config_key = (x.device.index, c_in, h)
+    if use_hybrid_bf16 and (
+        not chunked or x.dtype != torch.bfloat16 or add_residual_inplace
+    ):
+        return None
+
+    config_key = (
+        x.device.index,
+        c_in,
+        h,
+        x.dtype,
+        dot_dtype,
+        chunked,
+        add_residual_inplace,
+        use_hybrid_bf16,
+    )
     if config_key in _failed_configs:
         return None
-
-    output = torch.empty_like(x)
-    grid = (triton.cdiv(rows, bm),)
+    output = x if add_residual_inplace else torch.empty_like(x)
+    kp2 = max(32 if dot_dtype == torch.bfloat16 else 16, triton.next_power_of_2(c_in))
     try:
         with torch.cuda.device(x.device):
-            _fused_transition_kernel[grid](
+            if chunked:
+                _chunked_transition(
+                    x,
+                    ln_weight,
+                    ln_bias,
+                    wa,
+                    wb,
+                    wo,
+                    output,
+                    eps,
+                    kp2,
+                    dot_dtype,
+                    chunk_budget_bytes,
+                    add_residual_inplace,
+                    use_hybrid_bf16,
+                )
+            else:
+                _fused_transition_kernel[(triton.cdiv(rows, 16),)](
+                    x,
+                    ln_weight,
+                    ln_bias,
+                    wa,
+                    wb,
+                    wo,
+                    output,
+                    rows,
+                    eps,
+                    CIN=c_in,
+                    KP2=kp2,
+                    H=h,
+                    BM=16,
+                    BN=32,
+                    num_stages=1,
+                )
+    except (TritonError, FileNotFoundError, RuntimeError) as exc:
+        # An earlier chunk may already have written to the input buffer.
+        if add_residual_inplace or (
+            isinstance(exc, RuntimeError) and "ptxas" not in str(exc).lower()
+        ):
+            raise
+        _failed_configs.add(config_key)
+        _logger.warning(
+            "Triton Transition unavailable for CIN=%d H=%d %s on %s: %s",
+            c_in,
+            h,
+            dot_dtype,
+            x.device,
+            exc,
+        )
+        return None
+    if add_residual_inplace:
+        torch.autograd.graph.increment_version(x)
+    return output
+
+
+def try_add_relu_transition_residual_(
+    x: torch.Tensor,
+    mask: torch.Tensor | None,
+    ln_weight: torch.Tensor,
+    ln_bias: torch.Tensor,
+    up_weight: torch.Tensor,
+    up_bias: torch.Tensor,
+    down_weight: torch.Tensor,
+    down_bias: torch.Tensor,
+    eps: float,
+    *,
+    chunk_budget_bytes: int = _MAX_GATE_BYTES,
+) -> bool:
+    """Add the biased ReLU Transition using at most one chunk of hidden rows."""
+    if (
+        triton is None
+        or not x.is_cuda
+        or torch.is_grad_enabled()
+        or torch.compiler.is_compiling()
+        or x.ndim < 2
+        or not x.is_contiguous()
+        or (x.is_inference() and not torch.is_inference_mode_enabled())
+        or x.dtype not in (torch.float32, torch.bfloat16)
+        or not math.isfinite(eps)
+        or eps < 0
+        or up_weight.ndim != 2
+    ):
+        return False
+
+    c_in = x.shape[-1]
+    h = up_weight.shape[0]
+    if not 0 < c_in <= 384 or not 0 < h <= 1536 or not x.numel():
+        return False
+    params = (ln_weight, ln_bias, up_weight, up_bias, down_weight, down_bias)
+    shapes = ((c_in,), (c_in,), (h, c_in), (h,), (c_in, h), (c_in,))
+    if any(
+        tensor is None
+        or tensor.shape != shape
+        or tensor.device != x.device
+        or not tensor.is_contiguous()
+        or tensor.dtype not in (torch.bfloat16, torch.float32)
+        or torch._C._overlaps(x, tensor)
+        for tensor, shape in zip(params, shapes, strict=True)
+    ):
+        return False
+    if mask is not None and (
+        mask.shape != x.shape[:-1]
+        or mask.device != x.device
+        or not mask.is_contiguous()
+        or mask.dtype not in (torch.bool, torch.bfloat16, torch.float32)
+        or torch._C._overlaps(x, mask)
+    ):
+        return False
+
+    if x.dtype == torch.float32 and any(
+        t.dtype != x.dtype for t in (ln_weight, ln_bias)
+    ):
+        return False
+
+    dot_dtype = x.dtype
+    if torch.is_autocast_enabled("cuda"):
+        if torch.get_autocast_dtype("cuda") != torch.bfloat16:
+            return False
+        dot_dtype = torch.bfloat16
+    elif x.dtype == torch.float32 and any(t.dtype != x.dtype for t in params[2:]):
+        return False
+
+    row_bytes = h * dot_dtype.itemsize
+    max_rows = min(chunk_budget_bytes, _MAX_GATE_BYTES) // row_bytes
+    if max_rows < 1 or torch.cuda.get_device_capability(x.device)[0] < 8:
+        return False
+
+    kp2 = max(32, triton.next_power_of_2(c_in))
+    props = torch.cuda.get_device_properties(x.device)
+    shared_block = props.shared_memory_per_block_optin
+    shared_sm = getattr(props, "shared_memory_per_multiprocessor", shared_block)
+    # Include headroom for shared layout conversions in operand staging.
+    # The wider tile needs room for two CTAs, and the portable tile for one.
+    up_k = 32 if dot_dtype == torch.float32 and kp2 > 128 else kp2
+    bk = 32
+    staged_bytes = 2 * max(up_k, bk) * dot_dtype.itemsize
+    if max_rows >= 32 and (32 + 64) * staged_bytes <= min(shared_block, shared_sm // 2):
+        bm, bn = 32, 64
+    elif (16 + 32) * staged_bytes <= min(shared_block, shared_sm):
+        bm, bn = 16, 32
+    else:
+        return False
+
+    rows = x.numel() // c_in
+    chunk_rows = min(rows, max_rows - max_rows % bm if max_rows >= bm else max_rows)
+    with torch.cuda.device(x.device):
+        hidden = torch.empty((chunk_rows, h), device=x.device, dtype=dot_dtype)
+        for row_start in range(0, rows, chunk_rows):
+            count = min(chunk_rows, rows - row_start)
+            grid_m = triton.cdiv(count, bm)
+            _relu_transition_up_kernel[(grid_m, triton.cdiv(h, bn))](
                 x,
                 ln_weight,
                 ln_bias,
-                wa,
-                wb,
-                wo,
-                output,
-                rows,
+                up_weight,
+                up_bias,
+                hidden,
+                count,
+                row_start,
                 eps,
                 CIN=c_in,
                 KP2=kp2,
                 H=h,
                 BM=bm,
                 BN=bn,
-                num_warps=num_warps,
-                num_stages=_NUM_STAGES,
+                num_stages=1,
+                enable_fp_fusion=False,
             )
-    except (TritonError, FileNotFoundError, RuntimeError) as exc:
-        if isinstance(exc, RuntimeError) and "ptxas" not in str(exc).lower():
-            raise
-        _failed_configs.add(config_key)
-        _logger.warning(
-            "Fused transition tile BM=%d BN=%d for CIN=%d H=%d unavailable "
-            "on %s, using PyTorch: %s",
-            bm,
-            bn,
-            c_in,
-            h,
-            x.device,
-            exc,
+            if row_start == 0:
+                torch.autograd.graph.increment_version(x)
+            # Earlier chunks may already have updated x if a launch fails.
+            _transition_down_kernel[(grid_m, triton.cdiv(c_in, bn))](
+                hidden,
+                down_weight,
+                x,
+                count,
+                row_start,
+                CIN=c_in,
+                H=h,
+                BM=bm,
+                BN=bn,
+                BK=bk,
+                ADD_RESIDUAL=True,
+                bias_ptr=down_bias,
+                mask_ptr=mask,
+                num_stages=1,
+                enable_fp_fusion=False,
+            )
+    return True
+
+
+def _chunked_transition(
+    x,
+    ln_weight,
+    ln_bias,
+    wa,
+    wb,
+    wo,
+    output,
+    eps,
+    kp2,
+    dot_dtype,
+    budget,
+    add_residual,
+    use_hybrid_bf16,
+):
+    rows, c_in = x.shape
+    h = wa.shape[0]
+    bm, bn, bk = 32, 64, 64
+    if dot_dtype == torch.bfloat16:
+        shared_limit = torch.cuda.get_device_properties(
+            x.device
+        ).shared_memory_per_block_optin
+        # The gate keeps one activation tile and both projection tiles across K.
+        # Reserve their shared storage before selecting the widest usable tile.
+        row_bytes = kp2 * dot_dtype.itemsize
+        if use_hybrid_bf16 and (64 + 2 * bn) * row_bytes <= shared_limit:
+            bm = 64
+        while bn > 16 and (bm + 2 * bn) * row_bytes > shared_limit:
+            bn //= 2
+    bytes_per_row = h * dot_dtype.itemsize
+    budget_per_row = bytes_per_row + (c_in * x.element_size() if use_hybrid_bf16 else 0)
+    max_rows = max(1, min(budget // budget_per_row, _MAX_GATE_BYTES // bytes_per_row))
+    if max_rows >= bm:
+        max_rows -= max_rows % bm
+    chunk_rows = min(rows, max_rows)
+    gate = torch.empty((chunk_rows, h), device=x.device, dtype=dot_dtype)
+    if use_hybrid_bf16:
+        ln_weight = ln_weight.to(x.dtype)
+        ln_bias = ln_bias.to(x.dtype)
+        down_weight = wo.to(dot_dtype).transpose(0, 1)
+    for row_start in range(0, rows, chunk_rows):
+        count = min(chunk_rows, rows - row_start)
+        grid_m = triton.cdiv(count, bm)
+        source, source_start = x, row_start
+        if use_hybrid_bf16:
+            with torch.autocast("cuda", enabled=False):
+                source = torch.nn.functional.layer_norm(
+                    x.narrow(0, row_start, count), (c_in,), ln_weight, ln_bias, eps
+                )
+            source_start = 0
+        _transition_gate_kernel[(grid_m, triton.cdiv(h, bn))](
+            source,
+            ln_weight,
+            ln_bias,
+            wa,
+            wb,
+            gate,
+            count,
+            source_start,
+            eps,
+            CIN=c_in,
+            KP2=kp2,
+            H=h,
+            BM=bm,
+            BN=bn,
+            PRE_NORMALIZED=use_hybrid_bf16,
+            num_stages=1,
+            enable_fp_fusion=not use_hybrid_bf16,
         )
-        return None
-    return output
+        if use_hybrid_bf16:
+            del source
+            torch.mm(gate[:count], down_weight, out=output.narrow(0, row_start, count))
+            continue
+        _transition_down_kernel[(grid_m, triton.cdiv(c_in, bn))](
+            gate,
+            wo,
+            output,
+            count,
+            row_start,
+            CIN=c_in,
+            H=h,
+            BM=bm,
+            BN=bn,
+            BK=bk,
+            ADD_RESIDUAL=add_residual,
+            enable_fp_fusion=True,
+        )

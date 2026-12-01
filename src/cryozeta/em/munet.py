@@ -407,6 +407,7 @@ class ResidueMUNet(nn.Module):
         for i, input_module in enumerate(self.input_blocks):
             if i == 0:
                 x = input_module(x) + atm_feat
+                del atm_feat
             else:
                 x = input_module(x)
             x_input_block.append(x)

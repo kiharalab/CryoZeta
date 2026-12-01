@@ -20,9 +20,7 @@ import torch.nn as nn
 
 from cryozeta.openfold_local.model.primitives import Attention, LayerNorm, Linear
 from cryozeta.openfold_local.utils.chunk_utils import chunk_layer
-from cryozeta.openfold_local.utils.tensor_utils import (
-    permute_final_dims,
-)
+from cryozeta.openfold_local.utils.tensor_utils import add, permute_final_dims
 
 
 class TriangleAttention(nn.Module):
@@ -43,6 +41,7 @@ class TriangleAttention(nn.Module):
         self.no_heads = no_heads
         self.starting = starting
         self.inf = inf
+        self.use_triton_pair_bias = False
 
         self.layer_norm = LayerNorm(self.c_in)
 
@@ -53,6 +52,14 @@ class TriangleAttention(nn.Module):
         )
         self.mha.inf = inf
 
+    def _uses_triton(self, x: torch.Tensor, use_lma: bool) -> bool:
+        return (
+            x.is_cuda
+            and not (self.training or use_lma or torch.is_grad_enabled())
+            and not torch.compiler.is_compiling()
+            and getattr(self.mha, "inference_triangle_backend", "default") == "triton"
+        )
+
     @torch.jit.ignore
     def _chunk(
         self,
@@ -61,7 +68,24 @@ class TriangleAttention(nn.Module):
         chunk_size: int,
         use_lma: bool = False,
         inplace_safe: bool = False,
+        out: torch.Tensor | None = None,
     ) -> torch.Tensor:
+        if (
+            x.ndim == 4
+            and x.size(0) > 1
+            and all(bias.ndim == 5 for bias in biases)
+            and self._uses_triton(x, use_lma)
+        ):
+            # Flattening batch and row together would replicate the shared pair
+            # bias once per row. Keep each sample's bias as a broadcast view.
+            out = x if inplace_safe else torch.empty_like(x)
+            for batch, sample in enumerate(x.unbind()):
+                sample_biases = [
+                    bias[0 if bias.size(0) == 1 else batch] for bias in biases
+                ]
+                self._chunk(sample, sample_biases, chunk_size, out=out[batch])
+            return out
+
         mha_inputs = {
             "q_x": x,
             "kv_x": x,
@@ -77,8 +101,80 @@ class TriangleAttention(nn.Module):
             mha_inputs,
             chunk_size=chunk_size,
             no_batch_dims=len(x.shape[:-2]),
-            _out=x if inplace_safe else None,
+            _out=x if inplace_safe else out,
         )
+
+    def add_residual(
+        self,
+        x: torch.Tensor,
+        mask: torch.Tensor | None = None,
+        *,
+        chunk_size: int | None = None,
+        use_lma: bool = False,
+        inplace_safe: bool = False,
+        dropout: nn.Module | None = None,
+    ) -> torch.Tensor:
+        if (
+            inplace_safe
+            and self.use_triton_pair_bias
+            and not self.training
+            and not torch.is_grad_enabled()
+            and not torch.compiler.is_compiling()
+            and (dropout is None or not dropout.training)
+            and chunk_size is not None
+            and chunk_size > 0
+            and x.is_cuda
+            and (x.ndim == 3 or (x.ndim == 4 and x.size(0) == 1))
+            and (mask is None or mask.shape == x.shape[:-1])
+            and self._try_add_streamed_residual_(x, mask, chunk_size, use_lma)
+        ):
+            return x
+        update = self(
+            x,
+            mask=mask,
+            chunk_size=chunk_size,
+            use_lma=use_lma,
+            inplace_safe=inplace_safe,
+        )
+        if dropout is not None:
+            update = dropout(update)
+        return add(x, update, inplace=inplace_safe)
+
+    def _try_add_streamed_residual_(self, x, mask, chunk_size, use_lma) -> bool:
+        from cryozeta.kernels.triton_pair_bias import try_project_pair_bias
+
+        if x.ndim == 4:
+            x = x.squeeze(0)
+            mask = None if mask is None else mask.squeeze(0)
+        if not self.starting:
+            x = x.transpose(-2, -3)
+            mask = None if mask is None else mask.transpose(-1, -2)
+        if not (x.is_contiguous() or x.transpose(-2, -3).is_contiguous()):
+            return False
+        if x.size(0) != x.size(1):
+            return False
+        bias = try_project_pair_bias(x, self.layer_norm, self.linear)
+        if bias is None:
+            return False
+        bias = bias.unsqueeze(0)
+        if mask is None:
+            mask = x.new_ones((1, x.size(-2))).expand(x.shape[:-1])
+
+        # Bias is fixed from the original x. Each attention row then reads only
+        # its own normalized inputs, so it is safe to overwrite completed rows.
+        for start in range(0, x.size(0), chunk_size):
+            rows = slice(start, start + chunk_size)
+            normalized = self.layer_norm(x[rows])
+            update = self.mha(
+                q_x=normalized,
+                kv_x=normalized,
+                biases=[mask[rows, None, None, :], bias],
+                triangle_mask_is_raw=True,
+                use_lma=use_lma,
+            )
+            x[rows].add_(update.to(normalized.dtype))
+            del normalized, update
+        return True
 
     def forward(
         self,
@@ -103,18 +199,33 @@ class TriangleAttention(nn.Module):
                 x.shape[:-1],
             )
 
-        if not self.starting:
+        # LayerNorm and the bias projection act independently on each pair.
+        # Run them before the ending-node transpose to avoid packing all of x.
+        transpose_after_projection = (
+            not self.starting
+            and chunk_size is not None
+            and x.ndim in (3, 4)
+            and mask.ndim == x.ndim - 1
+            and x.is_contiguous()
+            and self._uses_triton(x, use_lma)
+        )
+        if not self.starting and not transpose_after_projection:
             x = x.transpose(-2, -3)
-            mask = mask.transpose(-1, -2)
 
         # [*, I, J, C_in]
         x = self.layer_norm(x)
+        triangle_bias = self.linear(x)
+        if transpose_after_projection:
+            x = x.transpose(-2, -3)
+            triangle_bias = triangle_bias.transpose(-2, -3)
+        if not self.starting:
+            mask = mask.transpose(-1, -2)
 
         # [*, I, 1, 1, J] The attention backend converts the raw mask as needed.
         mask_bias = mask[..., :, None, None, :]
 
         # [*, H, I, J]
-        triangle_bias = permute_final_dims(self.linear(x), (2, 0, 1))
+        triangle_bias = permute_final_dims(triangle_bias, (2, 0, 1))
 
         # [*, 1, H, I, J]
         triangle_bias = triangle_bias.unsqueeze(-4)

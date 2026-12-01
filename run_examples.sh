@@ -12,13 +12,18 @@ export CUDA_DEVICE_ORDER=PCI_BUS_ID
 
 . "$(dirname -- "${BASH_SOURCE[0]}")/scripts/detect_pixi_env.sh"
 
-PIXI_ENV="${PIXI_ENV:-$(detect_pixi_env "$GPU_ID")}"
+if [ -n "${PIXI_ENV:-}" ]; then
+    PIXI_ENV="$(cuda_version_to_env "$PIXI_ENV")"
+elif [ -n "${CRYOZETA_CUDA:-}" ]; then
+    PIXI_ENV="$(cuda_version_to_env "$CRYOZETA_CUDA")"
+else
+    PIXI_ENV="$(detect_pixi_env "$GPU_ID")"
+fi
 echo "==> Using pixi environment: ${PIXI_ENV}"
 
-if [ -d "$(pwd)/.pixi/envs/${PIXI_ENV}/lib" ]; then
-    export LD_LIBRARY_PATH="$(pwd)/.pixi/envs/${PIXI_ENV}/lib:${LD_LIBRARY_PATH:-}"
-elif [ -d "$(pwd)/.pixi/envs/dev/lib" ]; then
-    export LD_LIBRARY_PATH="$(pwd)/.pixi/envs/dev/lib:${LD_LIBRARY_PATH:-}"
+pixi_lib="$PWD/.pixi/envs/${PIXI_ENV}/lib"
+if [ -d "$pixi_lib" ]; then
+    export LD_LIBRARY_PATH="$pixi_lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 fi
 
 # ── Inference parameters ──────────────────────────────────────────────────────
@@ -47,16 +52,16 @@ run_example() {
     # ── Step 1: Atom detection ────────────────────────────────────────────────
     echo "[${name}] Step 1/4: Detection..."
     CUDA_VISIBLE_DEVICES=${GPU_ID} pixi run --frozen -e "${PIXI_ENV}" cryozeta-detection json-run \
-        ${input_json_path} ${dump_dir} --device cuda
+        "${input_json_path}" "${dump_dir}" --device cuda
 
     # ── Step 2: CryoZeta inference ────────────────────────────────────────────
     echo "[${name}] Step 2/4: CryoZeta inference..."
     CUDA_VISIBLE_DEVICES=${GPU_ID} pixi run --frozen -e "${PIXI_ENV}" cryozeta-inference \
         --seeds ${seed} \
         --load_checkpoint_path ${checkpoint_path} \
-        --em_file_dir ${dump_dir} \
-        --dump_dir ${dump_dir} \
-        --input_json_path ${input_json_path} \
+        --em_file_dir "${dump_dir}" \
+        --dump_dir "${dump_dir}" \
+        --input_json_path "${input_json_path}" \
         --model.N_cycle ${N_cycle} \
         --sample_diffusion.N_sample ${N_sample} \
         --sample_diffusion.N_step ${N_step} \
@@ -69,9 +74,9 @@ run_example() {
     CUDA_VISIBLE_DEVICES=${GPU_ID} pixi run --frozen -e "${PIXI_ENV}" cryozeta-inference \
         --seeds ${seed} \
         --load_checkpoint_path ${checkpoint_interpolation_path} \
-        --em_file_dir ${dump_dir} \
-        --dump_dir ${dump_dir} \
-        --input_json_path ${input_json_path} \
+        --em_file_dir "${dump_dir}" \
+        --dump_dir "${dump_dir}" \
+        --input_json_path "${input_json_path}" \
         --model.N_cycle ${N_cycle} \
         --sample_diffusion.N_sample ${N_sample} \
         --sample_diffusion.N_step ${N_step} \
@@ -82,8 +87,8 @@ run_example() {
     # ── Step 4: Combine best results ──────────────────────────────────────────
     echo "[${name}] Step 4/4: Combining results..."
     pixi run --frozen -e "${PIXI_ENV}" cryozeta-combine \
-        --dump-dir ${dump_dir} \
-        --input-json-path ${input_json_path} \
+        --dump-dir "${dump_dir}" \
+        --input-json-path "${input_json_path}" \
         --seeds ${seed} \
         --num-select ${N_sample}
 

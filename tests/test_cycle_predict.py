@@ -4,11 +4,33 @@ import json
 from pathlib import Path
 
 from cryozeta.runner.cycle_predict import (
+    build_arg_str,
     extract_chains_sorted_by_length,
     generate_stage_json,
     get_sequence_length,
     pack_chains_into_stages,
 )
+
+
+def test_stage_args_forward_precision_opt_ins(tmp_path):
+    kwargs = dict(
+        seeds="101",
+        checkpoint=tmp_path / "ckpt.pt",
+        dump_dir=tmp_path,
+        input_json=tmp_path / "input.json",
+        n_cycle=4,
+        n_sample=5,
+        n_step=20,
+        num_dl_workers=1,
+    )
+    for enabled in ("false", "true"):
+        args = build_arg_str(
+            **kwargs,
+            use_tiled_opm_projection=enabled,
+            use_triton_triangle_pair_bias=enabled,
+        ).split()
+        for flag in ("use_tiled_opm_projection", "use_triton_triangle_pair_bias"):
+            assert args[args.index(f"--infer_setting.{flag}") + 1] == enabled
 
 
 def _write_base_json(tmp_path: Path, sequences: list[dict], name: str = "9b0l") -> Path:

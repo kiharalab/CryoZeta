@@ -32,6 +32,7 @@ from cryozeta.model.generator import (
     sample_diffusion,
 )
 from cryozeta.model.utils import simple_merge_dict_list
+from cryozeta.openfold_local.model.outer_product_mean import OuterProductMean
 from cryozeta.openfold_local.model.primitives import LayerNorm
 from cryozeta.openfold_local.model.triangular_attention import TriangleAttention
 from cryozeta.openfold_local.model.triangular_multiplicative_update import (
@@ -41,8 +42,14 @@ from cryozeta.utils.torch_utils import autocasting_disable_decorator
 
 from .modules.confidence import ConfidenceHead
 from .modules.diffusion import DiffusionModule
+from .modules.em_module import InterMultiplicativeUpdate
 from .modules.embedders import InputFeatureEmbedder, RelativePositionEncoding
-from .modules.empairformer import EMPairformerStack, MSAModule, TemplateEmbedder
+from .modules.empairformer import (
+    EMPairformerStack,
+    MSAModule,
+    MSAPairWeightedAveraging,
+    TemplateEmbedder,
+)
 from .modules.fitting import (
     FitModelPoints,
     FitModelPointsTeaser,
@@ -52,6 +59,7 @@ from .modules.fitting import (
 )
 from .modules.head import DistogramHead, PointNoiseHead, PointResidueClassHead
 from .modules.primitives import LinearNoBias, Transition
+from .modules.transformer import AttentionPairBias
 
 
 def _count_protein_chain_breaks(ca_coordinate, sequences):
@@ -123,21 +131,63 @@ class CryoZeta(nn.Module):
         if triangle_backend not in {"default", "triton", "fpf_k2b"}:
             raise ValueError(f"Unknown triangle attention backend: {triangle_backend}")
         use_fpf_trimul = getattr(configs.infer_setting, "use_fpf_trimul", False)
-        use_biokernels_trimul = getattr(configs.infer_setting, "use_biokernels_trimul", True)
+        use_triton_trimul = getattr(configs.infer_setting, "use_triton_trimul", False)
+        use_biokernels_trimul = getattr(
+            configs.infer_setting, "use_biokernels_trimul", True
+        )
         chunk_budget_mib = getattr(
             configs.infer_setting, "transition_chunk_budget_mib", 0
         )
         if chunk_budget_mib < 0:
             raise ValueError("transition_chunk_budget_mib must be non-negative")
-        if triangle_backend != "default" or use_fpf_trimul or use_biokernels_trimul or chunk_budget_mib:
+        if (
+            triangle_backend != "default"
+            or use_fpf_trimul
+            or use_triton_trimul
+            or use_biokernels_trimul
+            or chunk_budget_mib
+        ):
             for module in self.modules():
                 if isinstance(module, TriangleAttention):
                     module.mha.inference_triangle_backend = triangle_backend
                 elif isinstance(module, TriangleMultiplicativeUpdate):
                     module.use_fpf_trimul = use_fpf_trimul
+                    module.use_triton_trimul = use_triton_trimul
                     module.use_biokernels_trimul = use_biokernels_trimul
                 elif isinstance(module, Transition) and chunk_budget_mib:
                     module.inference_chunk_budget_bytes = chunk_budget_mib * 1024**2
+
+        use_triton_opm = getattr(
+            configs.infer_setting, "use_triton_opm_projection", False
+        )
+        use_tiled_opm = getattr(
+            configs.infer_setting, "use_tiled_opm_projection", False
+        )
+        if use_triton_opm or use_tiled_opm:
+            for module in self.modules():
+                if isinstance(module, OuterProductMean):
+                    module.use_triton_projection = use_triton_opm
+                    module.use_tiled_projection = use_tiled_opm
+
+        if getattr(configs.infer_setting, "use_triton_pair_bias", False):
+            for module in self.modules():
+                if isinstance(module, AttentionPairBias):
+                    module.use_triton_pair_bias = True
+
+        if getattr(configs.infer_setting, "use_triton_triangle_pair_bias", False):
+            for module in self.modules():
+                if isinstance(module, TriangleAttention):
+                    module.use_triton_pair_bias = True
+
+        if getattr(configs.infer_setting, "use_triton_point_residue", False):
+            for module in self.empairformer_stack.modules():
+                if isinstance(module, InterMultiplicativeUpdate):
+                    module.use_triton_output = True
+
+        if getattr(configs.infer_setting, "use_triton_msa_weighted_averaging", False):
+            for module in self.msa_module.modules():
+                if isinstance(module, MSAPairWeightedAveraging):
+                    module.use_triton = True
 
         self.c_s, self.c_z, self.c_s_inputs, self.c_pz, self.c_p = (
             configs.c_s,
@@ -221,6 +271,12 @@ class CryoZeta(nn.Module):
         for name in self._TRUNK_MODULE_NAMES:
             getattr(self, name).to(device)
 
+    @staticmethod
+    def _pin_recycling_init(tensor: torch.Tensor) -> torch.Tensor:
+        host = torch.empty_like(tensor, device="cpu", pin_memory=True)
+        # Complete the device-to-host copy before handing the snapshot to recycling.
+        return host.copy_(tensor)
+
     def get_empairformer_output(
         self,
         input_feature_dict: dict[str, Any],
@@ -271,12 +327,47 @@ class CryoZeta(nn.Module):
                     input_feature_dict["token_bonds"].unsqueeze(dim=-1)
                 )
         # Line 6
-        z = torch.zeros_like(z_init)
+        recycle_z = None
+        if (
+            getattr(self.configs.infer_setting, "use_triton_pair_recycling", False)
+            and inplace_safe
+            and not self.training
+            and not torch.is_grad_enabled()
+            and not torch.compiler.is_compiling()
+            and N_cycle > 0
+            and z_init.is_cuda
+            and z_init.dtype == torch.bfloat16
+            and z_init.is_contiguous()
+            and z_init.ndim == 3
+            and z_init.shape[-1] == 128
+            and z_init.numel() >= 2**20
+            and (
+                torch.is_autocast_enabled("cuda")
+                or self.linear_no_bias_z_cycle.weight.dtype == torch.bfloat16
+            )
+        ):
+            from cryozeta.kernels.triton_pair_projection import supports_bf16_fusion
+            from cryozeta.kernels.triton_pair_recycling import recycle_pair
+
+            if supports_bf16_fusion(
+                z_init, self.layernorm_z_cycle, self.linear_no_bias_z_cycle
+            ):
+                recycle_z = recycle_pair
+
+        z = torch.zeros_like(z_init) if recycle_z is None else None
         s = torch.zeros_like(s_init)
         pz = torch.zeros_like(pz_init)
         p = torch.zeros_like(p_init)
 
         # Line 7-13 recycling
+        offload_init = (
+            inplace_safe
+            and not self.training
+            and z_init.is_cuda
+            and N_cycle > 1
+            and not torch.compiler.is_compiling()
+        )
+        device = z_init.device
         for _cycle_no in tqdm(
             range(N_cycle),
             total=N_cycle,
@@ -284,8 +375,36 @@ class CryoZeta(nn.Module):
             leave=False,
             dynamic_ncols=True,
         ):
+            final_inplace_cycle = inplace_safe and _cycle_no + 1 == N_cycle
             with torch.no_grad(), record_function(f"recycling_cycle_{_cycle_no}"):
-                z = z_init + self.linear_no_bias_z_cycle(self.layernorm_z_cycle(z))
+                if recycle_z is not None and (
+                    z is None
+                    or (
+                        z.shape == z_init.shape
+                        and z.device == device
+                        and z.dtype == z_init.dtype
+                        and z.is_contiguous()
+                    )
+                ):
+                    z = recycle_z(
+                        z_init.to(device, non_blocking=True)
+                        if offload_init
+                        else z_init,
+                        z,
+                        self.layernorm_z_cycle,
+                        self.linear_no_bias_z_cycle,
+                    )
+                else:
+                    # The previous activation is dead after projection. Reload the
+                    # snapshot only when it is needed for the residual addition.
+                    z = self.linear_no_bias_z_cycle(self.layernorm_z_cycle(z))
+                    z = (
+                        z_init.to(device, non_blocking=True) if offload_init else z_init
+                    ) + z
+                if final_inplace_cycle:
+                    del z_init
+                elif offload_init and _cycle_no == 0:
+                    z_init = self._pin_recycling_init(z_init)
                 if inplace_safe:
                     with record_function("template_embedding"):
                         if self.template_embedder.n_blocks > 0:
@@ -331,8 +450,24 @@ class CryoZeta(nn.Module):
                             chunk_size=chunk_size,
                         )
                 s = s_init + self.linear_no_bias_s(self.layernorm_s(s))
-                pz = pz_init + self.linear_no_bias_pz(self.layernorm_pz(pz))
-                p = p_init + self.linear_no_bias_p(self.layernorm_p(p))
+                pz = self.linear_no_bias_pz(self.layernorm_pz(pz))
+                pz = (
+                    pz_init.to(device, non_blocking=True) if offload_init else pz_init
+                ) + pz
+                if final_inplace_cycle:
+                    del pz_init
+                elif offload_init and _cycle_no == 0:
+                    pz_init = self._pin_recycling_init(pz_init)
+
+                p = self.linear_no_bias_p(self.layernorm_p(p))
+                p = (
+                    p_init.to(device, non_blocking=True) if offload_init else p_init
+                ) + p
+
+                if final_inplace_cycle:
+                    del p_init
+                elif offload_init and _cycle_no == 0:
+                    p_init = self._pin_recycling_init(p_init)
 
                 with record_function("empairformer_stack"):
                     s, z, pz, p = self.empairformer_stack(
@@ -394,9 +529,9 @@ class CryoZeta(nn.Module):
                 ),
             }
         )
-        return autocasting_disable_decorator(self.configs.skip_amp.sample_diffusion)(
-            sample_diffusion
-        )(**_configs, **kwargs)
+        return autocasting_disable_decorator(True)(sample_diffusion)(
+            **_configs, **kwargs
+        )
 
     def run_confidence_head(self, *args, **kwargs):
         """
@@ -519,11 +654,13 @@ class CryoZeta(nn.Module):
         if _trunk_device is not None and _trunk_device != target_device:
             logger.warning("Reloading trunk modules to {}.", target_device)
             self._reload_trunk(target_device)
-            self.diffusion_module.to(target_device)
             self.point_residue_head.to(target_device)
             self.point_noise_head.to(target_device)
             if self.use_confidence_head:
                 self.distogram_head.to(target_device)
+
+        if inplace_safe:
+            self.diffusion_module.to("cpu")
 
         N_token = input_feature_dict["residue_index"].shape[-1]
 
@@ -565,6 +702,14 @@ class CryoZeta(nn.Module):
         logger.info(
             f"EMPairformer done in {step_trunk - step_st:.1f}s. Starting diffusion sampling..."
         )
+        # Point heads only read the final trunk state. Retain their logits
+        # through diffusion instead of the full point–residue representation.
+        if inplace_safe:
+            with record_function("point_prediction_heads"):
+                point_residue_logits = self.point_residue_head(pz.unsqueeze(0))
+                point_noise_logits = self.point_noise_head(pz.unsqueeze(0))
+            del pz
+
         # Sample diffusion
         # [..., N_sample, N_atom, 3]
         N_sample = self.configs.sample_diffusion["N_sample"]
@@ -574,19 +719,37 @@ class CryoZeta(nn.Module):
             N_step=N_step, device=s_inputs.device, dtype=s_inputs.dtype
         )
         with record_function("diffusion_sampling"):
+            self.diffusion_module.to(trunk_device)
+            cached_pair_z = None
+            if not torch.is_grad_enabled():
+                with torch.autocast(device_type="cuda", enabled=False):
+                    cached_pair_z = self.diffusion_module.compute_pair_conditioning(
+                        z_trunk=z,
+                        input_feature_dict=input_feature_dict,
+                        inplace_safe=inplace_safe,
+                        trunk_dtype=torch.float32,
+                    )
+                if not self.use_confidence_head:
+                    del z
             pred_dict["coordinate"] = self.sample_diffusion(
                 denoise_net=self.diffusion_module,
                 input_feature_dict=input_feature_dict,
                 s_inputs=s_inputs,
                 s_trunk=s,
-                z_trunk=z,
+                z_trunk=z if cached_pair_z is None else None,
+                cached_pair_z=cached_pair_z,
                 N_sample=N_sample,
                 noise_schedule=noise_schedule,
                 inplace_safe=inplace_safe,
             )
 
         if not self.use_confidence_head:
-            del s_inputs, s, z
+            del s_inputs, s
+            if cached_pair_z is None:
+                del z
+        del cached_pair_z
+        if inplace_safe:
+            self.diffusion_module.to("cpu")
 
         step_diffusion = time.time()
         time_tracker.update({"diffusion": step_diffusion - step_trunk})
@@ -602,11 +765,13 @@ class CryoZeta(nn.Module):
                     distogram_logits=self.distogram_head(z),
                     **sample_confidence.get_bin_params(self.configs.loss.distogram),
                 )
-            pred_dict["point_residue_logits"] = self.point_residue_head(pz.unsqueeze(0))
-            pred_dict["point_noise_logits"] = self.point_noise_head(pz.unsqueeze(0))
-
-        # Free tensors only needed by prediction heads
-        del pz
+            if not inplace_safe:
+                point_residue_logits = self.point_residue_head(pz.unsqueeze(0))
+                point_noise_logits = self.point_noise_head(pz.unsqueeze(0))
+                del pz
+            pred_dict["point_residue_logits"] = point_residue_logits
+            pred_dict["point_noise_logits"] = point_noise_logits
+            del point_residue_logits, point_noise_logits
 
         ca_mask = input_feature_dict["atom_array"].centre_atom_mask
         ca_mask = ca_mask.astype(bool)
@@ -671,13 +836,22 @@ class CryoZeta(nn.Module):
                 logger.info("FitModelPointsTeaser returned None")
         fit_results = {
             "svd_0.8": (
-                coordinate_svd_08, recall_score_svd_08, ccc_mask_svd_08, ccc_box_svd_08
+                coordinate_svd_08,
+                recall_score_svd_08,
+                ccc_mask_svd_08,
+                ccc_box_svd_08,
             ),
             "svd_0.4": (
-                coordinate_svd_04, recall_score_svd_04, ccc_mask_svd_04, ccc_box_svd_04
+                coordinate_svd_04,
+                recall_score_svd_04,
+                ccc_mask_svd_04,
+                ccc_box_svd_04,
             ),
             "teaser": (
-                coordinate_teaser, recall_score_teaser, ccc_mask_teaser, ccc_box_teaser
+                coordinate_teaser,
+                recall_score_teaser,
+                ccc_mask_teaser,
+                ccc_box_teaser,
             ),
         }
         pred_dict["coordinate_vesper"] = None
@@ -727,7 +901,9 @@ class CryoZeta(nn.Module):
         for rank, (method, sample_idx, score) in enumerate(
             sorted(candidates, key=lambda fit: fit[2], reverse=True)[:N_sample]
         ):
-            coordinate_superimposed[rank] = pred_dict[f"coordinate_{method}"][sample_idx]
+            coordinate_superimposed[rank] = pred_dict[f"coordinate_{method}"][
+                sample_idx
+            ]
             superimposed_fits[rank] = {
                 "method": method,
                 "sample_idx": sample_idx,
@@ -776,7 +952,9 @@ class CryoZeta(nn.Module):
 
         # Confidence logits
         step_fitting = time.time()
-        logger.info(f"Model fitting done in {step_fitting - step_diffusion:.1f}s. Running confidence head...")
+        logger.info(
+            f"Model fitting done in {step_fitting - step_diffusion:.1f}s. Running confidence head..."
+        )
         with record_function("confidence_head"):
             (
                 pred_dict["plddt"],
@@ -833,7 +1011,8 @@ class CryoZeta(nn.Module):
 
         # Reload all offloaded modules back to GPU for next model seed / next batch.
         self._reload_trunk(trunk_device)
-        self.diffusion_module.to(trunk_device)
+        if not inplace_safe:
+            self.diffusion_module.to(trunk_device)
         self.distogram_head.to(trunk_device)
         self.point_residue_head.to(trunk_device)
         self.point_noise_head.to(trunk_device)

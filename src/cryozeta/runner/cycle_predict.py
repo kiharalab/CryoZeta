@@ -49,7 +49,7 @@ across entities and creates 2 stages:
 With the default budget (2800) all 4 copies fit into a single stage.
 
 Example:
-  uv run cryozeta-cycle-predict \
+  pixi run cryozeta-cycle-predict \
     --base_json examples/large_inference_example/8orj.json \
     --load_checkpoint_path /path/to/checkpoint.pt \
     --dump_root output/cycle_8orj \
@@ -60,7 +60,7 @@ Example:
     --model.N_cycle 10
 
 Example with VESPER registration:
-  uv run cryozeta-cycle-predict \
+  pixi run cryozeta-cycle-predict \
     --base_json examples/large_inference_example/8orj.json \
     --load_checkpoint_path /path/to/checkpoint.pt \
     --dump_root output/cycle_8orj \
@@ -85,10 +85,10 @@ from typing import Any
 import numpy as np
 import torch
 
+from cryozeta.configs import parse_configs
 from cryozeta.configs.configs_base import configs as configs_base
 from cryozeta.configs.configs_data import data_configs
 from cryozeta.configs.configs_inference import inference_configs
-from cryozeta.configs import parse_configs
 from cryozeta.data.utils import load_atom_array_npz
 from cryozeta.model.modules.fitting import calculate_query_recall
 from cryozeta.runner.inference import main as inference_main
@@ -321,6 +321,14 @@ def build_arg_str(
     use_confidence_head: str = "false",
     transition_chunk_budget_mib: int = 0,
     use_biokernels_trimul: str = "true",
+    use_triton_opm_projection: str = "false",
+    use_tiled_opm_projection: str = "false",
+    use_triton_point_residue: str = "false",
+    use_triton_msa_weighted_averaging: str = "false",
+    use_triton_pair_recycling: str = "false",
+    use_triton_pair_bias: str = "false",
+    use_triton_triangle_pair_bias: str = "false",
+    use_triton_trimul: str = "false",
 ) -> str:
     parts: list[str] = []
     parts += ["--seeds", str(seeds)]
@@ -329,7 +337,21 @@ def build_arg_str(
     parts += ["--input_json_path", str(input_json)]
     parts += ["--infer_setting.triangle_attention_backend", triangle_attention_backend]
     parts += ["--infer_setting.use_fpf_trimul", use_fpf_trimul]
+    parts += ["--infer_setting.use_triton_trimul", use_triton_trimul]
     parts += ["--infer_setting.use_biokernels_trimul", use_biokernels_trimul]
+    parts += ["--infer_setting.use_triton_opm_projection", use_triton_opm_projection]
+    parts += ["--infer_setting.use_tiled_opm_projection", use_tiled_opm_projection]
+    parts += ["--infer_setting.use_triton_point_residue", use_triton_point_residue]
+    parts += [
+        "--infer_setting.use_triton_msa_weighted_averaging",
+        use_triton_msa_weighted_averaging,
+    ]
+    parts += ["--infer_setting.use_triton_pair_recycling", use_triton_pair_recycling]
+    parts += ["--infer_setting.use_triton_pair_bias", use_triton_pair_bias]
+    parts += [
+        "--infer_setting.use_triton_triangle_pair_bias",
+        use_triton_triangle_pair_bias,
+    ]
     parts += ["--infer_setting.use_confidence_head", use_confidence_head]
     parts += [
         "--infer_setting.transition_chunk_budget_mib",
@@ -372,6 +394,14 @@ def run_stage(
         triangle_attention_backend=args.triangle_attention_backend,
         use_fpf_trimul=args.use_fpf_trimul,
         use_biokernels_trimul=args.use_biokernels_trimul,
+        use_triton_opm_projection=args.use_triton_opm_projection,
+        use_tiled_opm_projection=args.use_tiled_opm_projection,
+        use_triton_point_residue=args.use_triton_point_residue,
+        use_triton_msa_weighted_averaging=args.use_triton_msa_weighted_averaging,
+        use_triton_pair_recycling=args.use_triton_pair_recycling,
+        use_triton_pair_bias=args.use_triton_pair_bias,
+        use_triton_triangle_pair_bias=args.use_triton_triangle_pair_bias,
+        use_triton_trimul=args.use_triton_trimul,
         use_confidence_head=args.use_confidence_head,
         transition_chunk_budget_mib=args.transition_chunk_budget_mib,
         use_triton_confidence_transition=args.use_triton_confidence_transition,
@@ -538,14 +568,10 @@ def compare_registration_methods(
     teaser_exists = teaser_path.is_file()
     svd_exists = svd_path.is_file()
     if not teaser_exists and not svd_exists:
-        logger.error(
-            f"Neither TEASER++ nor SVD NPZ found: {teaser_path}, {svd_path}"
-        )
+        logger.error(f"Neither TEASER++ nor SVD NPZ found: {teaser_path}, {svd_path}")
         sys.exit(1)
     if not teaser_exists:
-        logger.warning(
-            f"TEASER++ NPZ not found: {teaser_path} (using SVD only)"
-        )
+        logger.warning(f"TEASER++ NPZ not found: {teaser_path} (using SVD only)")
         svd_recall = _score_npz(svd_path, support_points, distance_threshold)
         metrics["teaser_query_recall"] = None
         metrics["svd_query_recall"] = svd_recall
@@ -695,7 +721,15 @@ def parse_args() -> argparse.Namespace:
     )
     for name in (
         "use_fpf_trimul",
+        "use_triton_trimul",
         "use_biokernels_trimul",
+        "use_triton_opm_projection",
+        "use_tiled_opm_projection",
+        "use_triton_point_residue",
+        "use_triton_msa_weighted_averaging",
+        "use_triton_pair_recycling",
+        "use_triton_pair_bias",
+        "use_triton_triangle_pair_bias",
         "use_confidence_head",
         "use_triton_confidence_transition",
     ):
@@ -792,7 +826,9 @@ def main() -> None:
         if args.vesper_map_path is None:
             raise ValueError("--vesper_map_path is required when using --vesper_only")
         if args.vesper_contour_level is None:
-            raise ValueError("--vesper_contour_level is required when using --vesper_only")
+            raise ValueError(
+                "--vesper_contour_level is required when using --vesper_only"
+            )
         vesper_map_path = Path(args.vesper_map_path).expanduser().resolve()
         if not vesper_map_path.is_file():
             raise ValueError(f"VESPER map file not found: {vesper_map_path}")
@@ -942,8 +978,8 @@ def main() -> None:
                     distance_threshold=3.0,
                     registration_method=registration_method,
                 )
-                if metrics['best_recall'] > best_recall:
-                    best_recall = metrics['best_recall']
+                if metrics["best_recall"] > best_recall:
+                    best_recall = metrics["best_recall"]
                     best_npz_path = npz_path
 
             stage_npz_paths.append(best_npz_path)
@@ -956,7 +992,7 @@ def main() -> None:
                     )
                 else:
                     logger.info(f"  TEASER++ query recall: {teaser_recall:.4f}")
-                svd_recall = metrics.get('svd_query_recall')
+                svd_recall = metrics.get("svd_query_recall")
                 if svd_recall is None:
                     logger.info("  SVD query recall: N/A (SVD registration failed)")
                 else:
@@ -972,7 +1008,9 @@ def main() -> None:
         # Crop EM points for next stage (skip for last stage)
         if stage_idx < total_stages:
             if best_npz_path is None:
-                logger.error(f"[Stage {stage_name}] No valid NPZ path found, cannot crop EM points")
+                logger.error(
+                    f"[Stage {stage_name}] No valid NPZ path found, cannot crop EM points"
+                )
                 raise ValueError(f"Registration failed for stage {stage_name}")
             next_em_pt = em_dir / f"{em_stem}_stage_{stage_idx}.pt"
             logger.info(f"[Stage {stage_name}] Cropping EM points -> {next_em_pt}")

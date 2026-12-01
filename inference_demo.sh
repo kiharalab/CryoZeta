@@ -22,8 +22,8 @@ Usage: inference_demo.sh [OPTIONS]
 Run CryoZeta inference pipeline (detection → structure prediction → combine).
 
 Options:
-  -e, --env ENV       Pixi environment name (cu11, cu13, cu13-arm64, default, …)
-                      or CUDA major version (11, 12, 13).
+  -e, --env ENV       Pixi environment name (default, cu12, cu13, cu13-arm64, …)
+                      or CUDA major version (12 or 13).
                       Overrides auto-detection and PIXI_ENV / CRYOZETA_CUDA.
   -g, --gpu IDS       Comma-separated GPU device IDs (e.g. "0", "0,1").
                       Default: 0
@@ -43,15 +43,15 @@ Options:
 
 Environment variables (lower priority than flags):
   PIXI_ENV            Pixi environment name (set by env_setup.sh activation).
-  CRYOZETA_CUDA       CUDA major version shorthand (11, 12, 13).
+  CRYOZETA_CUDA       CUDA major version shorthand (12 or 13).
   CRYOZETA_ASSETS_DIR Override the runtime assets directory.
   PIXI_PROJECT_ROOT   Override the project root used for defaults.
 
 Examples:
   sh inference_demo.sh                        # auto-detect everything
-  sh inference_demo.sh -e cu11 -g 0           # CUDA 11, GPU 0
+  sh inference_demo.sh -e cu12 -g 0           # CUDA 12, GPU 0
   sh inference_demo.sh --env 13 --gpu 2       # CUDA 13, GPU 2
-  CRYOZETA_CUDA=11 sh inference_demo.sh -g 1  # CUDA 11 via env var, GPU 1
+  CRYOZETA_CUDA=12 sh inference_demo.sh -g 1  # CUDA 12 via env var, GPU 1
 USAGE
 }
 
@@ -110,11 +110,11 @@ ASSETS_DIR="${CRYOZETA_ASSETS_DIR:-${PROJECT_ROOT}/assets}"
 # ── Resolve pixi environment ─────────────────────────────────────────────────
 # Priority: CLI flag > PIXI_ENV (from activation) > CRYOZETA_CUDA > auto-detect
 if [ -n "$cli_env" ]; then
-    PIXI_ENV="$(resolve_pixi_env "$cli_env")"
+    PIXI_ENV="$(cuda_version_to_env "$cli_env")"
 elif [ -n "${PIXI_ENV:-}" ]; then
-    PIXI_ENV="$(resolve_pixi_env "$PIXI_ENV")"
+    PIXI_ENV="$(cuda_version_to_env "$PIXI_ENV")"
 elif [ -n "${CRYOZETA_CUDA:-}" ]; then
-    PIXI_ENV="$(resolve_pixi_env "$CRYOZETA_CUDA")"
+    PIXI_ENV="$(cuda_version_to_env "$CRYOZETA_CUDA")"
 else
     PIXI_ENV="$(detect_pixi_env "$gpu_ids")"
 fi

@@ -9,9 +9,7 @@
 # ── Customising the CUDA environment ─────────────────────────────────────────
 # Priority (highest → lowest):
 #   1. PIXI_ENVIRONMENT_NAME  – set automatically by `pixi shell -e <env>`
-#   2. CRYOZETA_CUDA           – user override, e.g. CRYOZETA_CUDA=11
-#      Accepted values: 11 → cu11, 12 → default (cu12), 13 → cu13
-#                       (cu13-arm64 on ARM64), or a pixi env name directly
+#   2. CRYOZETA_CUDA           – 12 for cu12, 13 for default (cu13-arm64 on ARM64), or an environment name
 #   3. Auto-detection from GPU compute capability and driver version
 
 PROJECT_ROOT="${PIXI_PROJECT_ROOT:-$(cd "$(dirname "$0")" && pwd)}"
@@ -19,21 +17,17 @@ PROJECT_ROOT="${PIXI_PROJECT_ROOT:-$(cd "$(dirname "$0")" && pwd)}"
 . "$PROJECT_ROOT/scripts/detect_pixi_env.sh"
 
 # Determine PIXI_ENV with the documented priority order.
-if [ -n "$PIXI_ENVIRONMENT_NAME" ]; then
-    # 1. Pixi told us (e.g. `pixi shell -e cu11`)
-    export PIXI_ENV="$PIXI_ENVIRONMENT_NAME"
-elif [ -n "$CRYOZETA_CUDA" ]; then
-    # 2. User override via CRYOZETA_CUDA
-    PIXI_ENV=$(resolve_pixi_env "$CRYOZETA_CUDA") || {
+if [ -n "${PIXI_ENVIRONMENT_NAME:-}" ]; then
+    PIXI_ENV="$PIXI_ENVIRONMENT_NAME"
+elif [ -n "${CRYOZETA_CUDA:-}" ]; then
+    PIXI_ENV="$(cuda_version_to_env "$CRYOZETA_CUDA")" || {
         echo "WARNING: ignoring CRYOZETA_CUDA='$CRYOZETA_CUDA', falling back to auto-detect" >&2
         PIXI_ENV=$(detect_pixi_env "${CUDA_VISIBLE_DEVICES:-0}") || return 1
     }
-    export PIXI_ENV
 else
-    # 3. Auto-detect from hardware
     PIXI_ENV=$(detect_pixi_env "${CUDA_VISIBLE_DEVICES:-0}") || return 1
-    export PIXI_ENV
 fi
+export PIXI_ENV
 
 # ── TEASER-plusplus ───────────────────────────────────────────────────────────
 export TEASERPP_DIR="${PROJECT_ROOT}/externals/TEASER-plusplus"

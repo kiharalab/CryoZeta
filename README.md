@@ -1,7 +1,7 @@
 # CryoZeta
 
 [![Python](https://img.shields.io/badge/python-3.12-blue?logo=python)](https://python.org)
-[![CUDA](https://img.shields.io/badge/CUDA-11%20%7C%2012%20%7C%2013-green?logo=nvidia)](https://developer.nvidia.com/cuda-toolkit)
+[![CUDA](https://img.shields.io/badge/CUDA-13.2%20%7C%2012.8-green?logo=nvidia)](https://developer.nvidia.com/cuda-toolkit)
 [![pixi](https://img.shields.io/badge/pixi-0.84.2-blue?logo=pixi)](https://pixi.sh)
 [![Ruff](https://img.shields.io/badge/Ruff-0.15.1-yellow?logo=ruff)](https://github.com/astral-sh/ruff)
 [![prek](https://img.shields.io/badge/prek-0.3.2-green?logo=git)](https://github.com/kawarabiyu/prek)
@@ -18,22 +18,26 @@ Kihara Lab EM server: https://em.kiharalab.org/algorithm/CryoZeta
 ## Latest Updates
 
 - **2026-04-22: Apptainer Packaging**
+
   - CryoZeta is also packaged for Apptainer on Hugging Face:
     <https://huggingface.co/KiharaLab/CryoZeta/tree/main/apptainer>
   - The Apptainer package is already bundled as a container image; please read
     the Apptainer README there for download and usage instructions.
 
-- **2026-03-20: Large Complex Inference** 
+- **2026-03-20: Large Complex Inference**
+
   - For modeling large complexes (>2800 residues or nucleotides), we recommend using the large-complex inference mode.
-    
-- **2026-03-09: Memory Optimization** 
+
+- **2026-03-09: Memory Optimization**
+
   - Optimize CUDA memory allocation
   - Supported up to ~2,800 residues/nucleotides with ~2,000 support points.
-    
+
 ### Run this checkout with the Hugging Face Apptainer image
 
-From the repository root, mount the source at the package path already used by
-the image. Both Hugging Face launch scripts inherit these settings.
+Use an image with a CUDA 13.2 or CUDA 12.8 runtime that meets the hardware
+requirements below. The bind mount replaces the CryoZeta source and uses the
+runtime bundled in the image. Both Hugging Face launch scripts inherit the mount.
 Pass your downloaded image and assets paths to the launcher as usual.
 
 ```bash
@@ -47,8 +51,8 @@ Estimated time: < 15 minutes
 
 ### Hardware Requirements
 
-- CUDA-capable GPU with 32 GB memory or more
-- NVIDIA driver that supports CUDA 11.0 or higher (check with `nvidia-smi`)
+- NVIDIA GPU with **compute capability 8.0 or newer (SM80+)** and at least 32 GB of GPU memory.
+- NVIDIA driver that reports CUDA 13.2 or newer for the default environment, or CUDA 12.8 or newer for `cu12`.
 
 ### 1. Install pixi
 
@@ -67,12 +71,13 @@ system Pixi takes precedence, add the updated binary to the front of `PATH`
 ```bash
 git clone https://github.com/kiharalab/CryoZeta.git
 cd CryoZeta
-pixi run -e cu13 setup  # Blackwell with driver CUDA >= 13.2
+pixi run setup  # CUDA 13.2 by default
 ```
 
-Select the environment for the GPU you will pass to the demo. For CUDA 12.8 use
-`pixi run -e default setup`. For CUDA 11.8 use `pixi run -e cu11 setup`. For
-ARM64 hosts, see [Set up on ARM64 hosts](#set-up-on-arm64-hosts).
+For a driver that supports CUDA 12.8, use `pixi run -e cu12 setup`. CUDA 11
+environments (`cu11` and `dev-cu11`) have been removed. Update existing
+launch commands to use `default` or `cu12`. For ARM64 hosts, see
+[Set up on ARM64 hosts](#set-up-on-arm64-hosts).
 
 The setup command:
 
@@ -110,7 +115,7 @@ sections. Without `-e`, Pixi uses the `default` environment, which is x86 only.
 The launch scripts select it for you. On ARM64, `inference_demo.sh`,
 `large_inference_demo.sh`, and `env_setup.sh` change `13` and `cu13` to
 `cu13-arm64`, and `dev-cu13` to `dev-cu13-arm64`. They do not accept the
-x86-only environments `default`, `cu11`, `dev`, and `dev-cu11`.
+x86-only environments `default`, `cu12`, `dev`, and `dev-cu12`.
 
 The ARM64 environment differs from `cu13` in two ways:
 
@@ -120,7 +125,7 @@ The ARM64 environment differs from `cu13` in two ways:
 - `cu13-arm64` has its own solve group, so some package versions differ from
   `cu13`. For example, `open3d` is 0.20.0 on ARM64 and 0.19.0 on x86.
 
-This setup is tested on a DGX Spark (GB10, compute capability 12.1, driver 580,
+The ARM64 setup from PR #9 was tested on a DGX Spark (GB10, compute capability 12.1, driver 580,
 Ubuntu 24.04) with the bundled example. It is not tested on GH200 or GB200.
 
 If you need to download assets separately, run the `download-assets` task defined in `pyproject.toml`:
@@ -131,32 +136,32 @@ pixi run download-assets
 
 ### CUDA Environment Selection
 
-CryoZeta ships three CUDA environments for x86 and one for ARM64. During demo inference the environment is **auto-detected** from two properties of your system:
+CryoZeta defaults to CUDA 13.2. The demo launchers choose an environment based on the selected GPUs and the driver's reported CUDA version.
 
 | Property | How it is read | What it controls |
 |----------|---------------|-----------------|
-| **Driver-supported CUDA version** | `nvidia-smi` "CUDA Version" field | Hard upper bound -- the driver cannot run a newer CUDA toolkit than this. |
-| **GPU compute capability** | `nvidia-smi --query-gpu=compute_cap` | Architectural eligibility -- very old GPUs are not supported by newer CUDA releases. |
+| **Driver-supported CUDA version** | `nvidia-smi` CUDA Version field | Determines which locked runtime the launcher can select. |
+| **GPU compute capability** | `nvidia-smi --query-gpu=compute_cap --format=csv` | Every selected GPU must meet the SM80 minimum. |
 
 The auto-detection logic combines both:
 
 | Compute Capability | Driver CUDA | Selected Environment | CUDA Toolkit | PyTorch | Triton |
 |---|---|---|---|---|---|
-| >= 10.0 (Blackwell) | >= 13.2 | `cu13` | 13.2 | 2.15.0 | 3.9.0 |
-| >= 8.0 (Ampere / Ada / Hopper) | >= 12.8 | `default` (cu12) | 12.8 | 2.11.0 | 3.6.0 |
-| < 8.0 (Volta / Turing / older) | >= 11.8 | `cu11` | 11.8 | 2.7.1 | 3.3.1 |
+| >= 8.0 on x86-64 | >= 13.2 | `default` (cu13) | 13.2 | 2.15.0 | 3.9.0 |
+| >= 8.0 on x86-64 | >= 12.8 and < 13.2 | `cu12` | 12.8 | 2.11.0 | 3.6.0 |
 | >= 8.0 on ARM64 (`aarch64`) | >= 13.0 | `cu13-arm64` | 13.2 | 2.15.0 | 3.9.0 |
-
-On ARM64, a CUDA 13.0 driver is enough. See
-[Set up on ARM64 hosts](#set-up-on-arm64-hosts).
 
 The demo uses PyTorch LayerNorm and, for unmasked point–residue attention,
 PyTorch scaled dot-product attention. Inference defaults to pure Triton
 triangle attention and BioKernels triangle multiplication on their supported
 CUDA configurations. Unsupported calls use bounded PyTorch triangle attention
-and native PyTorch triangle multiplication. Pair-bias attention uses PyTorch.
-cuEquivariance was removed from all environments. Remove the three
-`--use_cuequivariance_*` options from existing commands.
+and native PyTorch triangle multiplication. Pair-bias attention uses PyTorch
+by default. Trunk inference uses BF16 or FP32, and diffusion conditioning and
+denoising run in FP32.
+
+**cuEquivariance (cuEq) has been removed** from the inference backends and
+environment dependencies. Remove all `--use_cuequivariance_*` options from
+existing commands.
 
 See [inference kernels and baselines](docs/inference-kernels.md) for the
 native PyTorch reference flags, hardware support, and measurements of numerical
@@ -170,8 +175,8 @@ score. Default runs do not compute PAE, pLDDT, PDE, or confidence rankings.
 Use `--infer_setting.use_confidence_head true` only to reproduce legacy runs
 that used the confidence head.
 
-The detector uses a fused Triton GeGLU kernel for large FP16/BF16 projections
-during eager inference on NVIDIA GPUs with compute capability 8.0 or higher.
+The detector uses a fused Triton GeGLU kernel for eligible large BF16
+projections during eager CUDA inference.
 Eligible large BF16 activations also fuse the cast after GroupNorm with SiLU.
 The activation kernel takes the element count at runtime so different map
 sizes share a compiled kernel. The Triton sources live in
@@ -187,53 +192,40 @@ pixi run python scripts/profile_detection_compile.py assets/cryozeta-detection-v
 ```
 
 > **Tip:** Run `nvidia-smi` to see both the driver version and the maximum CUDA
-> version your driver supports. The "CUDA Version" shown by `nvidia-smi` is the
-> **ceiling** -- you can install any CUDA toolkit up to that version.
+> version your driver supports. Use `pixi list` to see the runtime installed
+> in the selected Pixi environment.
 
 #### Manual Override
 
-If you need to use a specific CUDA version (e.g. your driver supports CUDA 12
-but you want to test with CUDA 11), you can override the auto-detection by
-entering a pixi shell for the desired environment:
+Use a Pixi shell to choose a CUDA environment explicitly:
 
 ```bash
-# Enter the CUDA 11 environment
-pixi shell -e cu11
-
-# Enter the CUDA 13 environment
-pixi shell -e cu13
-
-# Enter the CUDA 13 environment on ARM64
-pixi shell -e cu13-arm64
-
-# Enter the default (CUDA 12) environment
+# CUDA 13.2
 pixi shell
+
+# CUDA 12.8
+pixi shell -e cu12
+
+# CUDA 13.2 on ARM64
+pixi shell -e cu13-arm64
 ```
 
-Once inside the shell, all commands (including `bash inference_demo.sh`) will use
-the environment you selected. You can also target an environment directly
-without entering a shell:
+Outside a Pixi shell, pass `--env cu12` to the demo or set `CRYOZETA_CUDA=12`.
+You can also target an environment for a single command:
 
 ```bash
-# Run a single command in the CUDA 11 environment
-pixi run -e cu11 cryozeta-detection json-run assets/examples/example.json output/example --device cuda
-
-# Install a specific environment
-pixi install -e cu11
+pixi run -e cu12 cryozeta-detection json-run assets/examples/example.json output/example --device cuda
+pixi install -e cu12
 ```
-
-Available environments:
 
 | Environment | CUDA | Description |
 |-------------|------|-------------|
-| `default` | 12 | Default environment (CUDA 12.8) |
-| `cu11` | 11 | CUDA 11.8 with PyTorch 2.7.1 |
-| `cu13` | 13 | CUDA 13.2 for Blackwell GPUs |
-| `cu13-arm64` | 13 | CUDA 13.2 for ARM64 hosts (DGX Spark, Grace) |
-| `dev` | 12 | Development (CUDA 12 + linting tools) |
-| `dev-cu11` | 11 | Development (CUDA 11 + linting tools) |
-| `dev-cu13` | 13 | Development (CUDA 13 + linting tools) |
-| `dev-cu13-arm64` | 13 | Development (CUDA 13 ARM64 + linting tools) |
+| `default`, `cu13` | 13.2 | Default CUDA runtime |
+| `cu12` | 12.8 | CUDA 12 runtime |
+| `dev`, `dev-cu13` | 13.2 | CUDA 13 with development tools |
+| `dev-cu12` | 12.8 | CUDA 12 with development tools |
+| `cu13-arm64` | 13.2 | CUDA 13 for ARM64 hosts |
+| `dev-cu13-arm64` | 13.2 | CUDA 13 for ARM64 with development tools |
 
 ## Usage
 
@@ -292,16 +284,11 @@ bash /path/to/CryoZeta/large_inference_demo.sh \
 With a budget of 600, the 9b0l example runs as two stages: protein + 3 DNA
 strands (558 residues) first, then the RNA strand (247 residues).
 
-The previous `--use_opm_tilelang` argument has been removed. OPM selects a
-PyTorch/cuBLAS implementation based on the workload and device. The
-workspace-reusing cuBLAS OPM route runs automatically for unmasked BF16
-inference with 1980 residues, a reduction length of 1980, and 128 hidden
-channels on the RTX A6000 with PyTorch `2.15.0+cu132`, CUDA BF16 autocast, and
-cuBLAS with BF16 reduced-precision reduction enabled. The final 12 rows and
-other configurations use the original OPM path. For this workload,
-`PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` is an optional allocator
-setting. In the 9BH4 comparison with the preceding reoriented OPM path it
-reduced peak reserved memory from 35.38 GiB to 26.11 GiB with identical exports.
+The previous `--use_opm_tilelang` argument has been removed. The current
+Triton OPM path fuses LayerNorm with the input projections and uses bounded
+workspace for contraction and output projection. It accumulates in FP32 and
+keeps the BF16 stage boundaries. The option and its eligibility are described
+in the [inference kernel guide](docs/inference-kernels.md#backend-options).
 
 ### Prepare Input JSON
 
@@ -367,11 +354,11 @@ set `precomputed_msa_dir` in the input JSON.
 
 Recommended external tools:
 
-- **Protein MSA:** ColabFold search script  
+- **Protein MSA:** ColabFold search script\
   <https://github.com/sokrypton/ColabFold/blob/main/colabfold_search.sh>
-- **RNA MSA (original):** rMSA  
+- **RNA MSA (original):** rMSA\
   <https://github.com/pylelab/rMSA>
-- **RNA MSA (lightweight):** RoseTTAFold2NA helper script  
+- **RNA MSA (lightweight):** RoseTTAFold2NA helper script\
   <https://github.com/uw-ipd/RoseTTAFold2NA/blob/main/input_prep/make_rna_msa.sh>
 
 Expected directory contents:
@@ -465,11 +452,10 @@ filtered and the summaries reflect the unfiltered structures.
 - The **source code** in this repository is released under the [GNU General Public License v3.0](LICENSE).
 - The **trained model weights** are distributed under a separate license and are **free for academic and non-commercial research use only**.
 
-Commercial use of the model weights is not permitted without permission.  
+Commercial use of the model weights is not permitted without permission.\
 For commercial licensing inquiries, please contact the authors.
 
 See [WEIGHT_LICENSE.md](WEIGHT_LICENSE.md) for full terms.
-
 
 ## Development
 
@@ -538,7 +524,6 @@ Please cite our paper:
   note         = {Preprint}
 }
 ```
-
 
 <details>
 <summary>Protenix</summary>

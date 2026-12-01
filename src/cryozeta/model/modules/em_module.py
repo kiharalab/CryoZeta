@@ -32,6 +32,20 @@ from cryozeta.openfold_local.utils.chunk_utils import chunk_layer
 from cryozeta.openfold_local.utils.tensor_utils import add
 
 
+def transpose_pair_inference(pair: torch.Tensor) -> torch.Tensor:
+    """Replace a contiguous transpose copy for caller-owned pair storage."""
+    if (
+        pair.is_cuda
+        and not torch.is_grad_enabled()
+        and not torch.compiler.is_compiling()
+    ):
+        from cryozeta.kernels.triton_inplace_transpose import try_transpose_pair_
+
+        if try_transpose_pair_(pair):
+            return pair
+    return pair.transpose(-2, -3).contiguous()
+
+
 # Openfold version for partial functions: https://github.com/aqlaboratory/openfold/blob/447670c03d00534007b3f1f51ef5be9b19efaca8/openfold/model/evoformer.py
 class MSATransition(nn.Module):
     """
@@ -126,6 +140,37 @@ class PointResidueTransition(MSATransition):
                 dimension
         """
         super().__init__(c_pz, n)
+
+    def add_residual(
+        self,
+        pz: torch.Tensor,
+        mask: torch.Tensor | None = None,
+        chunk_size: int | None = None,
+        *,
+        inplace_safe: bool = False,
+    ) -> torch.Tensor:
+        if (
+            inplace_safe
+            and chunk_size is not None
+            and chunk_size > 0
+            and pz.is_contiguous()
+            and not self.training
+            and not torch.is_grad_enabled()
+            and not torch.compiler.is_compiling()
+            and mask is None
+        ):
+            # Keep the reference GEMM shapes and rounding while writing each
+            # independent chunk into its residual before computing the next.
+            chunk_layer(
+                self._transition,
+                {"m": pz, "mask": pz.new_ones(pz.shape[:-1]).unsqueeze(-1)},
+                chunk_size=chunk_size,
+                no_batch_dims=len(pz.shape[:-2]),
+                _out=pz,
+                _add_into_out=True,
+            )
+            return pz
+        return add(pz, self(pz, mask=mask, chunk_size=chunk_size), inplace=inplace_safe)
 
 
 class ResidueRowAttentionWithPairBias(MSAAttention):
@@ -255,6 +300,7 @@ class InterMultiplicativeUpdate(nn.Module):
         self.c_hidden = c_hidden
         self.c_pz = c_pz
         self._outcomming = _outcomming
+        self.use_triton_output = False
 
         # define initial projection linear layers
         self.linear_l_p = Linear(
@@ -282,6 +328,9 @@ class InterMultiplicativeUpdate(nn.Module):
         z: torch.Tensor,
         p: torch.Tensor,
         mask: torch.Tensor | None = None,
+        *,
+        residual: torch.Tensor | None = None,
+        inplace_safe: bool = False,
     ) -> torch.Tensor:
         """
         Args:
@@ -291,32 +340,86 @@ class InterMultiplicativeUpdate(nn.Module):
             p:
                 [*, N_point, N_point, C_z], point pair representation
             mask:
-                [*, N_res, N_res, pair mask
+                [*, N_res, N_res], pair mask
+            residual: Optional point-residue representation to update.
+            inplace_safe: Whether residual may be updated in place.
         Returns:
-            [*, N_point, N_res, C_pz] output tensor
+            [*, N_point, N_res, C_pz] update or updated residual.
         """
+        fuse_output = (
+            self.use_triton_output
+            and residual is not None
+            and inplace_safe
+            and not self.training
+            and not torch.is_grad_enabled()
+            and not torch.compiler.is_compiling()
+            and residual.is_cuda
+            and residual.dtype in (torch.bfloat16, torch.float32)
+            and residual.is_contiguous()
+            and self.c_hidden == 128
+            and self.c_pz == 256
+            and residual.numel() >= 2**20
+        )
         if mask is None:
             mask = z.new_ones(z.shape[:-1])
         mask = mask.unsqueeze(-1)
 
+        if (
+            fuse_output
+            and p.device == z.device == residual.device
+            and p.ndim == z.ndim == 3
+            and p.shape[0] == p.shape[1]
+            and z.shape[0] == z.shape[1]
+            and residual.shape == (p.shape[0], z.shape[0], self.c_pz)
+        ):
+            from cryozeta.kernels.triton_pair_projection import supports_bf16_fusion
+            from cryozeta.kernels.triton_point_residue import add_point_residue_update
+
+            if supports_bf16_fusion(residual, self.layer_norm_out, self.linear_z):
+                z_l = self._project_and_reduce(
+                    p, self.layer_norm_in_l, self.linear_l_p, self.linear_l_g
+                )
+                if z_l is not None:
+                    z_r = self._project_and_reduce(
+                        z, self.layer_norm_in_r, self.linear_r_p, self.linear_r_g, mask
+                    )
+                    if z_r is not None:
+                        return add_point_residue_update(
+                            z_l, z_r, self.layer_norm_out, self.linear_z, residual
+                        )
+
         x_l = self.linear_l_p(self.layer_norm_in_l(p))
         x_r = mask * self.linear_r_p(self.layer_norm_in_r(z))
-
         g_l = self.sigmoid(self.linear_l_g(x_l))
         g_r = self.sigmoid(self.linear_r_g(x_r))
 
-        x_l = g_l * x_l
-        x_r = g_r * x_r
-        if self._outcomming:
-            z_l = torch.einsum("...ijk->...ik", [x_l])
-            z_r = torch.einsum("...ijk->...ik", [x_r])
-        else:
-            z_l = torch.einsum("...ijk->...jk", [x_l])
-            z_r = torch.einsum("...ijk->...jk", [x_r])
-        # out = torch.zeros(x_point.shape[1], x_res.shape[1], self.c_z)
+        reduction = "...ijk->...ik" if self._outcomming else "...ijk->...jk"
+        z_l = torch.einsum(reduction, [g_l * x_l])
+        z_r = torch.einsum(reduction, [g_r * x_r])
         out = torch.einsum("...ik,...jk->...ijk", z_l, z_r)
         out = self.linear_z(self.layer_norm_out(out))
-        return out
+        return out if residual is None else add(residual, out, inplace=inplace_safe)
+
+    def _project_and_reduce(self, pair, norm, value, gate, mask=None):
+        from cryozeta.kernels.triton_point_residue import reduce_gated_pair
+
+        projected = value(norm(pair))
+        if mask is not None:
+            projected = mask * projected
+        gated = self.sigmoid(gate(projected))
+        if (
+            projected.shape != (pair.shape[0], pair.shape[0], 128)
+            or not all(
+                t.is_contiguous() and t.dtype in (torch.bfloat16, torch.float32)
+                for t in (projected, gated)
+            )
+            or (
+                not torch.is_autocast_enabled("cuda")
+                and (projected.dtype != torch.bfloat16 or gated.dtype != torch.bfloat16)
+            )
+        ):
+            return None
+        return reduce_gated_pair(projected, gated, outgoing=self._outcomming)
 
 
 class InterMultiplicativeUpdateOutcomming(InterMultiplicativeUpdate):
@@ -421,7 +524,10 @@ class PairUpdate(nn.Module):
             _attn_chunk_size = chunk_size
 
         tri_multi_update = self.tri_multi_out(
-            z, pair_mask, inplace_safe=inplace_safe, _add_with_inplace=True,
+            z,
+            pair_mask,
+            inplace_safe=inplace_safe,
+            _add_with_inplace=True,
         )
         if not inplace_safe:
             z = z + self.pair_dropout_row(tri_multi_update)
@@ -443,51 +549,40 @@ class PairUpdate(nn.Module):
 
         del tri_multi_update
 
-        z = add(
+        z = self.tri_attention_start.add_residual(
             z,
-            self.pair_dropout_row(
-                self.tri_attention_start(
-                    z,
-                    mask=pair_mask,
-                    chunk_size=_attn_chunk_size,
-                    use_memory_efficient_kernel=False,
-                    use_lma=use_lma,
-                    inplace_safe=inplace_safe,
-                )
-            ),
-            inplace=inplace_safe,
+            mask=pair_mask,
+            chunk_size=_attn_chunk_size,
+            use_lma=use_lma,
+            inplace_safe=inplace_safe,
+            dropout=self.pair_dropout_row,
         )
 
-        z = z.transpose(-2, -3)
-        if inplace_safe:
-            input_tensor = z.contiguous()
-            z = input_tensor
+        if inplace_safe and not self.training and not _offload_inference:
+            z = transpose_pair_inference(z)
+        else:
+            z = z.transpose(-2, -3)
+            if inplace_safe:
+                z = z.contiguous()
 
-        z = add(
+        z = self.tri_attention_end.add_residual(
             z,
-            self.pair_dropout_row(
-                self.tri_attention_end(
-                    z,
-                    mask=pair_mask.transpose(-1, -2),
-                    chunk_size=_attn_chunk_size,
-                    use_memory_efficient_kernel=False,
-                    use_lma=use_lma,
-                    inplace_safe=inplace_safe,
-                )
-            ),
-            inplace=inplace_safe,
+            mask=pair_mask.transpose(-1, -2),
+            chunk_size=_attn_chunk_size,
+            use_lma=use_lma,
+            inplace_safe=inplace_safe,
+            dropout=self.pair_dropout_row,
         )
 
-        z = z.transpose(-2, -3)
-        if inplace_safe:
-            input_tensor = z.contiguous()
-            z = input_tensor
+        if inplace_safe and not self.training and not _offload_inference:
+            z = transpose_pair_inference(z)
+        else:
+            z = z.transpose(-2, -3)
+            if inplace_safe:
+                input_tensor = z.contiguous()
+                z = input_tensor
 
-        z = add(
-            z,
-            self.pair_transition(z),
-            inplace=inplace_safe,
-        )
+        z = self.pair_transition.add_residual(z, inplace_safe=inplace_safe)
 
         if _offload_inference and inplace_safe:
             device = z.device

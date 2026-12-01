@@ -92,6 +92,16 @@ def round_values(data: dict, recursive: bool = True) -> dict:
     return data
 
 
+def require_sm80(device: torch.device) -> None:
+    """Validate a selected CUDA device before inference loads its checkpoint."""
+    if device.type == "cuda":
+        major, minor = torch.cuda.get_device_capability(device)
+        if major < 8:
+            raise ValueError(
+                f"CryoZeta CUDA inference requires SM80 or newer; {device} is SM{major}{minor}."
+            )
+
+
 def autocasting_disable_decorator(disable_casting: bool):
     """
     Decorator to disable autocasting for a function.

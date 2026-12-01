@@ -22,8 +22,8 @@ Usage: large_inference_demo.sh [OPTIONS]
 Run CryoZeta large complex inference pipeline (cycle prediction with stage-wise EM filtering).
 
 Options:
-  -e, --env ENV       Pixi environment name (cu11, cu13, cu13-arm64, default, …)
-                      or CUDA major version (11, 12, 13).
+  -e, --env ENV       Pixi environment name (default, cu12, cu13, cu13-arm64, …)
+                      or CUDA major version (12 or 13).
                       Overrides auto-detection and PIXI_ENV / CRYOZETA_CUDA.
   -g, --gpu IDS       Comma-separated GPU device IDs (e.g. "0", "0,1").
                       Default: 1
@@ -44,13 +44,13 @@ Options:
 
 Environment variables (lower priority than flags):
   PIXI_ENV            Pixi environment name (set by env_setup.sh activation).
-  CRYOZETA_CUDA       CUDA major version shorthand (11, 12, 13).
+  CRYOZETA_CUDA       CUDA major version shorthand (12 or 13).
   CRYOZETA_ASSETS_DIR Override the runtime assets directory.
   PIXI_PROJECT_ROOT   Override the project root used for defaults.
 
 Examples:
   bash large_inference_demo.sh                        # auto-detect everything
-  bash large_inference_demo.sh -e cu11 -g 1           # CUDA 11, GPU 1
+  bash large_inference_demo.sh -e cu12 -g 1           # CUDA 12, GPU 1
   bash large_inference_demo.sh --env 13 --gpu 2       # CUDA 13, GPU 2
   bash large_inference_demo.sh --example 2            # run entry at index 2
   bash large_inference_demo.sh --example 9ey0         # run entry named 9ey0
@@ -58,7 +58,7 @@ Examples:
   # Small multi-entity smoke test (9b0l: 805 residues, 5 entities)
   bash large_inference_demo.sh -i assets/examples/example.json \
       --max-residues-per-stage 600
-  CRYOZETA_CUDA=11 bash large_inference_demo.sh -g 1  # CUDA 11 via env var, GPU 1
+  CRYOZETA_CUDA=12 bash large_inference_demo.sh -g 1  # CUDA 12 via env var, GPU 1
 USAGE
 }
 
@@ -119,11 +119,11 @@ ASSETS_DIR="${CRYOZETA_ASSETS_DIR:-${PROJECT_ROOT}/assets}"
 # ── Resolve pixi environment ─────────────────────────────────────────────────
 # Priority: CLI flag > PIXI_ENV (from activation) > CRYOZETA_CUDA > auto-detect
 if [ -n "$cli_env" ]; then
-    PIXI_ENV="$(resolve_pixi_env "$cli_env")"
+    PIXI_ENV="$(cuda_version_to_env "$cli_env")"
 elif [ -n "${PIXI_ENV:-}" ]; then
-    PIXI_ENV="$(resolve_pixi_env "$PIXI_ENV")"
+    PIXI_ENV="$(cuda_version_to_env "$PIXI_ENV")"
 elif [ -n "${CRYOZETA_CUDA:-}" ]; then
-    PIXI_ENV="$(resolve_pixi_env "$CRYOZETA_CUDA")"
+    PIXI_ENV="$(cuda_version_to_env "$CRYOZETA_CUDA")"
 else
     PIXI_ENV="$(detect_pixi_env "$gpu_ids")"
 fi

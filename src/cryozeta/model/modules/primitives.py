@@ -112,6 +112,7 @@ class Transition(nn.Module):
         self.c_in = c_in
         self.inference_hidden_budget_bytes: int | None = None
         self.inference_chunk_budget_bytes = 0
+        self.inference_use_chunked_triton = True
         self.layernorm1 = LayerNorm(c_in)
         self.linear_no_bias_a = LinearNoBias(in_features=c_in, out_features=n * c_in)
         self.linear_no_bias_b = LinearNoBias(in_features=c_in, out_features=n * c_in)
@@ -121,7 +122,45 @@ class Transition(nn.Module):
     def zero_init(self):
         nn.init.zeros_(self.linear_no_bias.weight)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def add_fused_residual_(self, x: torch.Tensor) -> bool:
+        """Apply an eager diffusion pair Transition to its private output tile."""
+        budget = self.inference_chunk_budget_bytes
+        if budget <= 0:
+            return False
+        from cryozeta.kernels.triton_transition import try_fused_transition
+
+        return (
+            try_fused_transition(
+                x,
+                self.layernorm1.weight,
+                self.layernorm1.bias,
+                self.linear_no_bias_a.weight,
+                self.linear_no_bias_b.weight,
+                self.linear_no_bias.weight,
+                self.layernorm1.eps,
+                chunk_budget_bytes=budget,
+                add_residual_inplace=True,
+            )
+            is not None
+        )
+
+    def add_residual(
+        self, x: torch.Tensor, *, inplace_safe: bool = False
+    ) -> torch.Tensor:
+        if (
+            inplace_safe
+            and not self.training
+            and not torch.is_grad_enabled()
+            and not torch.compiler.is_compiling()
+            and x.is_contiguous()
+            and not self.inference_chunk_budget_bytes
+            and self.inference_hidden_budget_bytes is None
+        ):
+            return self(x, _add_residual=True)
+        update = self(x)
+        return x.add_(update) if inplace_safe else x + update
+
+    def forward(self, x: torch.Tensor, *, _add_residual: bool = False) -> torch.Tensor:
         """
         Args:
             x (torch.Tensor): the input tensor
@@ -138,6 +177,7 @@ class Transition(nn.Module):
             x = self.linear_no_bias(F.silu(a) * b)
             return x
         else:
+            residual = x if _add_residual else None
             other_dims = x.shape[:-1]
             dim_size = x.shape[-1]
             size = x.shape[-2]
@@ -154,27 +194,39 @@ class Transition(nn.Module):
                 and torch.get_autocast_dtype("cuda") == torch.bfloat16
                 and torch.__version__ == "2.15.0+cu132"
                 and torch.backends.cuda.preferred_blas_library().name == "Cublas"
-                and torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction is True
+                and torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction
+                is True
                 and torch.cuda.get_device_name(x.device) == "NVIDIA RTX A6000"
             )
-            x = x.reshape(-1, dim_size)
-            budget = self.inference_hidden_budget_bytes
-            can_fuse = (
-                budget is not None
-                and x.is_cuda
+            confidence_budget = self.inference_hidden_budget_bytes
+            chunk_budget = getattr(self, "inference_chunk_budget_bytes", 0)
+            eager_cuda = (
+                x.is_cuda
                 and not torch.is_grad_enabled()
-                and not torch.is_autocast_enabled("cuda")
                 and not torch.compiler.is_compiling()
+            )
+            use_confidence_fusion = (
+                confidence_budget is not None
+                and eager_cuda
+                and not torch.is_autocast_enabled("cuda")
                 and x.dtype == torch.float32
                 and (self.c_in, self.n) == (128, 4)
-                and torch.cuda.get_device_capability(x.device) == (8, 6)
+                and torch.cuda.get_device_capability(x.device)[0] >= 8
             )
-            if can_fuse:
+            use_chunked_fusion = (
+                getattr(self, "inference_use_chunked_triton", True)
+                and chunk_budget > 0
+                and eager_cuda
+                and x.is_contiguous()
+            )
+            x = x.reshape(-1, dim_size)
+            if use_confidence_fusion or use_chunked_fusion:
                 try:
                     from cryozeta.kernels.triton_transition import try_fused_transition
                 except (ImportError, OSError):
                     pass
                 else:
+                    triton_budget = None if use_confidence_fusion else chunk_budget
                     fused = try_fused_transition(
                         x,
                         self.layernorm1.weight,
@@ -183,6 +235,7 @@ class Transition(nn.Module):
                         self.linear_no_bias_b.weight,
                         self.linear_no_bias.weight,
                         self.layernorm1.eps,
+                        chunk_budget_bytes=triton_budget,
                     )
                     if fused is not None:
                         return fused.reshape(*other_dims, self.c_in)
@@ -192,27 +245,24 @@ class Transition(nn.Module):
                 # bound the two live hidden projections for this pair shape.
                 chunk_count = 4
             chunks = x.chunk(chunk_count, dim=0)
-            chunk_budget = getattr(self, "inference_chunk_budget_bytes", 0)
             if (
                 chunk_budget
-                and x.is_cuda
+                and eager_cuda
                 and x.dtype in (torch.float32, torch.bfloat16, torch.float16)
-                and not torch.is_grad_enabled()
-                and not torch.compiler.is_compiling()
             ):
                 # Budget one normalized input and both hidden projections per row.
                 bytes_per_row = (1 + 2 * self.n) * self.c_in * x.element_size()
                 max_rows = max(1, chunk_budget // bytes_per_row)
                 if chunks[0].size(0) > max_rows:
                     chunks = x.split(max_rows, dim=0)
-            if can_fuse and budget is not None:
+            if use_confidence_fusion and confidence_budget is not None:
                 # Each row needs two hidden projections before the gated product.
                 bytes_per_row = 2 * self.n * self.c_in * x.element_size()
-                max_rows = max(1, budget // bytes_per_row)
+                max_rows = max(1, confidence_budget // bytes_per_row)
                 if chunks[0].size(0) > max_rows:
                     chunks = x.split(max_rows, dim=0)
-            outputs = None
-            if len(chunks) > 1:
+            outputs = x if residual is not None else None
+            if outputs is None and len(chunks) > 1:
                 outputs = x.new_empty((x.shape[0], self.c_in))
             start = 0
             for chunk in chunks:
@@ -227,11 +277,19 @@ class Transition(nn.Module):
                 if outputs is None:
                     # The preallocated output would cast the projection to x.dtype.
                     return b.to(dtype=x.dtype).reshape(*other_dims, self.c_in)
-                outputs[start : start + b.shape[0]] = b
+                tile = outputs[start : start + b.shape[0]]
+                if residual is None:
+                    tile.copy_(b)
+                else:
+                    # Match the reference's projection cast before adding the residual.
+                    tile.add_(b.to(x.dtype))
                 start += b.shape[0]
                 del b
-            outputs = outputs.reshape(*other_dims, self.c_in)
-            return outputs
+            return (
+                outputs.reshape(*other_dims, self.c_in)
+                if residual is None
+                else residual
+            )
 
 
 def _attention(
