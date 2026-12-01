@@ -35,5 +35,5 @@ Preserve the reference's output dtype, rounding boundaries, masking, reduction s
 
 ## Local workflow
 
-- Use Pixi for installation, development, and tests. The supported environments are the locked CUDA 13.2 default and CUDA 12.8 (`cu12`) in [`pyproject.toml`](pyproject.toml). CUDA 11 support has ended and the cuEquivariance backends and dependencies have been removed. Run `pixi install --locked` and `pixi run --locked python -m pytest -q <test-path>` for focused tests in the default environment.
+- Use Pixi for installation, development, and tests. Use the locked CUDA 13.2 default or CUDA 12.8 (`cu12`) on x86-64 and CUDA 13.2 (`cu13-arm64`) on ARM64. See [`pyproject.toml`](pyproject.toml). CUDA 11 support has ended and the cuEquivariance backends and dependencies have been removed. Run `pixi install --locked` and `pixi run --locked python -m pytest -q <test-path>` for focused tests in the default environment.
 - Use Conventional Commits and keep each kernel optimization in a separate commit. Run the staged-file formatter and lint checks at commit time. Run CUDA benchmarks and checkpoint comparisons separately.

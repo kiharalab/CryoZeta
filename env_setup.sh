@@ -9,7 +9,7 @@
 # ── Customising the CUDA environment ─────────────────────────────────────────
 # Priority (highest → lowest):
 #   1. PIXI_ENVIRONMENT_NAME  – set automatically by `pixi shell -e <env>`
-#   2. CRYOZETA_CUDA           – 12 for cu12, 13 for default, or a Pixi environment name
+#   2. CRYOZETA_CUDA           – 12 for cu12, 13 for default (cu13-arm64 on ARM64), or an environment name
 #   3. Auto-detection from GPU compute capability and driver version
 
 PROJECT_ROOT="${PIXI_PROJECT_ROOT:-$(cd "$(dirname "$0")" && pwd)}"
@@ -18,9 +18,12 @@ PROJECT_ROOT="${PIXI_PROJECT_ROOT:-$(cd "$(dirname "$0")" && pwd)}"
 
 # Determine PIXI_ENV with the documented priority order.
 if [ -n "${PIXI_ENVIRONMENT_NAME:-}" ]; then
-    PIXI_ENV="$(cuda_version_to_env "$PIXI_ENVIRONMENT_NAME")" || return 1
+    PIXI_ENV="$PIXI_ENVIRONMENT_NAME"
 elif [ -n "${CRYOZETA_CUDA:-}" ]; then
-    PIXI_ENV="$(cuda_version_to_env "$CRYOZETA_CUDA")" || return 1
+    PIXI_ENV="$(cuda_version_to_env "$CRYOZETA_CUDA")" || {
+        echo "WARNING: ignoring CRYOZETA_CUDA='$CRYOZETA_CUDA', falling back to auto-detect" >&2
+        PIXI_ENV=$(detect_pixi_env "${CUDA_VISIBLE_DEVICES:-0}") || return 1
+    }
 else
     PIXI_ENV=$(detect_pixi_env "${CUDA_VISIBLE_DEVICES:-0}") || return 1
 fi

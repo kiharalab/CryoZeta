@@ -34,6 +34,7 @@ channels = ["nvidia", "pytorch", "conda-forge"]
 platforms = [
     { name = "linux-64-cu12", platform = "linux-64", cuda = "12.8", linux = "4.18", glibc = "2.31" },
     { name = "linux-64-cu13", platform = "linux-64", cuda = "13.2", linux = "4.18", glibc = "2.31" },
+    { name = "linux-aarch64-cuda-13-0-glibc-2-35", platform = "linux-aarch64", cuda = "13.0", linux = "4.18", glibc = "2.35" },
 ]
 channel-priority = "disabled"
 license-file = "LICENSE"
@@ -73,7 +74,7 @@ torch = { url = "https://download-r2.pytorch.org/whl/cu128/torch-2.11.0%2Bcu128-
 torchvision = { url = "https://download-r2.pytorch.org/whl/cu128/torchvision-0.26.0%2Bcu128-cp312-cp312-manylinux_2_28_x86_64.whl" }
 
 [tool.pixi.feature.cu13]
-platforms = ["linux-64-cu13"]
+platforms = ["linux-64-cu13", "linux-aarch64-cuda-13-0-glibc-2-35"]
 
 [tool.pixi.feature.cu13.dependencies]
 cuda-version = { version = "13.2.*", channel = "nvidia" }
@@ -83,9 +84,13 @@ cuda-nvcc = { version = "13.2.*", channel = "nvidia" }
 gxx = ">=15,<16"
 gcc = ">=15,<16"
 
-[tool.pixi.feature.cu13.pypi-dependencies]
+[tool.pixi.feature.cu13.target.linux-64.pypi-dependencies]
 torch = { url = "https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl" }
 torchvision = { url = "https://download-r2.pytorch.org/whl/cu132/torchvision-0.29.1%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl" }
+
+[tool.pixi.feature.cu13.target.linux-aarch64.pypi-dependencies]
+torch = { url = "https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_aarch64.whl" }
+torchvision = { url = "https://download-r2.pytorch.org/whl/cu132/torchvision-0.29.1%2Bcu132-cp312-cp312-manylinux_2_28_aarch64.whl" }
 
 [tool.pixi.pypi-dependencies]
 cryozeta = { path = ".", editable = true }
@@ -124,14 +129,22 @@ open3d = ">=0.19.0"
 small-gicp = "<2.0"
 vesper = { git = "https://github.com/kiharalab/VESPER_CUDA.git", branch = "main" }
 
+[tool.pixi.feature.x86-64]
+platforms = ["linux-64-cu13"]
+
+[tool.pixi.feature.arm64]
+platforms = ["linux-aarch64-cuda-13-0-glibc-2-35"]
+
 [tool.pixi.feature.dev.pypi-dependencies]
 prek = ">=0.3.2"
 ruff = ">=0.12.0"
 
 [tool.pixi.environments]
-default = { features = ["cu13"], solve-group = "cu13" }
+default = { features = ["cu13", "x86-64"], solve-group = "cu13" }
 cu12 = { features = ["cu12"], solve-group = "cu12" }
-cu13 = { features = ["cu13"], solve-group = "cu13" }
-dev = { features = ["dev", "cu13"], solve-group = "cu13" }
+cu13 = { features = ["cu13", "x86-64"], solve-group = "cu13" }
+cu13-arm64 = { features = ["cu13", "arm64"], solve-group = "cu13-arm64" }
+dev = { features = ["dev", "cu13", "x86-64"], solve-group = "cu13" }
 dev-cu12 = { features = ["dev", "cu12"], solve-group = "cu12" }
-dev-cu13 = { features = ["dev", "cu13"], solve-group = "cu13" }
+dev-cu13 = { features = ["dev", "cu13", "x86-64"], solve-group = "cu13" }
+dev-cu13-arm64 = { features = ["dev", "cu13", "arm64"], solve-group = "cu13-arm64" }
