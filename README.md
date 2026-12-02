@@ -61,22 +61,34 @@ system Pixi takes precedence, add the updated binary to the front of `PATH`
 ```bash
 git clone https://github.com/kiharalab/CryoZeta.git
 cd CryoZeta
-pixi run setup  # CUDA 13.2 by default
 ```
 
-For a driver that supports CUDA 12.8, use `pixi run -e cu12 setup`. CUDA 11
-environments (`cu11` and `dev-cu11`) have been removed. Update existing
-launch commands to use `default` or `cu12`. For ARM64 hosts, see
-[Set up on ARM64 hosts](#set-up-on-arm64-hosts).
+Choose the setup for your machine. Each setup installs dependencies, downloads the weights and examples, and builds [TEASER++](https://github.com/MIT-SPARK/TEASER-plusplus).
 
-The setup command:
+<details>
+<summary><b>x86-64 with CUDA 13.2</b></summary>
 
-1. Installs all dependencies (Python, CUDA, C++ libraries, etc.).
-2. Builds in the selected Pixi environment.
-3. Downloads CryoZeta assets (weights + examples) from Hugging Face.
-4. Clones and builds [TEASER++](https://github.com/MIT-SPARK/TEASER-plusplus).
+```bash
+pixi run setup
+```
 
-#### Set up on ARM64 hosts
+</details>
+
+<details>
+<summary><b>x86-64 with CUDA 12.8</b></summary>
+
+```bash
+pixi run -e cu12 setup
+```
+
+CUDA 11 environments (`cu11` and `dev-cu11`) have been removed. Update existing launch commands to use `default` or `cu12`.
+
+</details>
+
+<a id="set-up-on-arm64-hosts"></a>
+
+<details>
+<summary><b>ARM64 with CUDA 13.2 (e.g., NVIDIA DGX Spark)</b></summary>
 
 On ARM64 (`aarch64`) hosts, such as the NVIDIA DGX Spark, use the `cu13-arm64`
 environment. It has the same PyTorch (2.15.0+cu132), Triton (3.9.0), and CUDA
@@ -118,13 +130,16 @@ The ARM64 environment differs from `cu13` in two ways:
 The ARM64 setup from PR #9 was tested on a DGX Spark (GB10, compute capability 12.1, driver 580,
 Ubuntu 24.04) with the bundled example. It is not tested on GH200 or GB200.
 
-If you need to download assets separately, run the `download-assets` task defined in `pyproject.toml`:
+</details>
+
+If you need to download assets separately, use the `download-assets` task. On ARM64, pass `-e cu13-arm64`.
 
 ```bash
 pixi run download-assets
 ```
 
-### CUDA Environment Selection
+<details>
+<summary><b>CUDA environment selection and overrides</b></summary>
 
 CryoZeta defaults to CUDA 13.2. The demo launchers choose an environment based on the selected GPUs and the driver's reported CUDA version.
 
@@ -140,11 +155,6 @@ The auto-detection logic combines both:
 | >= 8.0 on x86-64 | >= 13.2 | `default` (cu13) | 13.2 | 2.15.0 | 3.9.0 |
 | >= 8.0 on x86-64 | >= 12.8 and < 13.2 | `cu12` | 12.8 | 2.11.0 | 3.6.0 |
 | >= 8.0 on ARM64 (`aarch64`) | >= 13.0 | `cu13-arm64` | 13.2 | 2.15.0 | 3.9.0 |
-
-CryoZeta selects optimized CUDA kernels automatically. Raw structures follow
-diffusion sample order, and fitted structures are ranked by map-fit score. For
-confidence outputs or help migrating an older command, see the
-[inference settings guide](docs/inference-kernels.md).
 
 > **Tip:** Run `nvidia-smi` to see both the driver version and the maximum CUDA
 > version your driver supports. Use `pixi list` to see the runtime installed
@@ -181,6 +191,13 @@ pixi install -e cu12
 | `dev-cu12` | 12.8 | CUDA 12 with development tools |
 | `cu13-arm64` | 13.2 | CUDA 13 for ARM64 hosts |
 | `dev-cu13-arm64` | 13.2 | CUDA 13 for ARM64 with development tools |
+
+</details>
+
+CryoZeta selects optimized CUDA kernels automatically. Raw structures follow
+diffusion sample order, and fitted structures are ranked by map-fit score. For
+confidence outputs or help migrating an older command, see the
+[inference settings guide](docs/inference-kernels.md).
 
 ## Usage
 
