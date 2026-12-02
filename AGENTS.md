@@ -35,14 +35,14 @@ Preserve the reference's output dtype, rounding boundaries, masking, reduction s
 
 ## Local workflow
 
-- Use Pixi for installation, development, and tests. Use the locked CUDA 13.2 default or CUDA 12.8 (`cu12`) on x86-64 and CUDA 13.2 (`cu13-arm64`) on ARM64. See [`pyproject.toml`](pyproject.toml). CUDA 11 support has ended and the cuEquivariance backends and dependencies have been removed. Run `pixi install --locked` and `pixi run --locked python -m pytest -q <test-path>` for focused tests in the default environment.
+- Use Pixi for installation, development, and tests. Use the locked CUDA 13.2 default on x86-64 and ARM64, or CUDA 12.8 (`cu12`) on x86-64. See [`pyproject.toml`](pyproject.toml). CUDA 11 support has ended and the cuEquivariance backends and dependencies have been removed. Run `pixi install --locked` and `pixi run --locked python -m pytest -q <test-path>` for focused tests in the default environment.
 
 ## Commits and releases
 
 See [the release guide](docs/release.md) for build, verification, and publishing commands.
 
 - Use Conventional Commits (`type(scope): summary`). Keep each kernel optimization in its own commit. Group changes that must ship together, such as a manifest and its regenerated lockfile. Use the body for compatibility changes, benchmark settings, and evidence that would be hard to recover from the diff.
-- Before committing, run `pixi run --locked -e dev prek run` on the staged files. Use `dev-cu12` or `dev-cu13-arm64` on the corresponding runtime. Run focused tests and checkpoint-backed GPU benchmarks separately and record the results in the change or release notes.
+- Before committing, run `pixi run --locked -e dev prek run` on the staged files. Use `dev-cu12` for CUDA 12.8 on x86-64. Run focused tests and checkpoint-backed GPU benchmarks separately and record the results in the change or release notes.
 - Use `pyproject.toml` as the package version source. Use a patch bump for compatible fixes, a minor bump for features and intentional pre-1.0 compatibility changes, and describe breaking CLI, runtime, or output changes in the release notes. Match the README version, Apptainer image label and filename, and annotated Git tag `vMAJOR.MINOR.PATCH` to the package version. Checkpoint filenames carry their own version.
 - Prepare a release from a clean `main` revision. Verify the locked install and focused tests for the supported runtime changes. Build each SIF from that revision, smoke-test the documented GPU launchers with the release checkpoints, and generate SHA-256 checksums. Include the source commit, CUDA environment, checkpoint identifiers, migration steps, and measured inference capacity in the release notes.
 - Summarize capacity in the public README and user guides with one verified result per device. Give the device, largest tested example that completed, model token count, and elapsed time from detection through structure export. If the run used cached detection results, state where timing started. Keep failure traces, profiling details, and cluster scheduling in experiment records.

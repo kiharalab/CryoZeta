@@ -28,8 +28,21 @@ From: ubuntu:24.04
     apt-get update
     apt-get install -y --no-install-recommends \
         build-essential ca-certificates cmake curl git libgl1 libglib2.0-0t64 libgomp1 \
-        libxrender1
+        libxrender1 nodejs npm
     rm -rf /var/lib/apt/lists/*
+
+    herdr_version=0.9.1
+    case "$(uname -m)" in
+        x86_64) herdr_sha=2a02fed16beb651ef006e1d43f048f652ca4dc58ad053cd2d44450563d5c54b7 ;;
+        aarch64) herdr_sha=f4ccf4de745f2cb9a39a983e9ba3703dad50ec2a58dea83026ceab721bbd8d9e ;;
+        *) echo 'Unsupported architecture for Herdr' >&2; exit 1 ;;
+    esac
+    curl -fsSL --retry 3 "https://github.com/herdrdev/herdr/releases/download/v${herdr_version}/herdr-linux-$(uname -m)" \
+        -o /tmp/cryozeta-herdr
+    printf '%s  %s\n' "$herdr_sha" /tmp/cryozeta-herdr | sha256sum -c -
+    install -m 0755 /tmp/cryozeta-herdr /usr/local/bin/herdr
+    rm /tmp/cryozeta-herdr
+    herdr --version
 
     pixi_version=0.84.2
     pixi_archive="pixi-$(uname -m)-unknown-linux-musl.tar.gz"
@@ -40,13 +53,19 @@ From: ubuntu:24.04
 
     # Supply the virtual CUDA version while building on a host without a GPU.
     case '{{ CRYOZETA_ENV }}' in
-        default) export CONDA_OVERRIDE_CUDA=13.2 ;;
+        default)
+            case "$(uname -m)" in
+                aarch64) export CONDA_OVERRIDE_CUDA=13.0 ;;
+                *) export CONDA_OVERRIDE_CUDA=13.2 ;;
+            esac
+            ;;
         cu12) export CONDA_OVERRIDE_CUDA=12.8 ;;
-        cu13-arm64) export CONDA_OVERRIDE_CUDA=13.0 ;;
-        *) echo 'Use default, cu12, or cu13-arm64 for CRYOZETA_ENV' >&2; exit 1 ;;
+        *) echo 'Use default or cu12 for CRYOZETA_ENV' >&2; exit 1 ;;
     esac
     export PIXI_CACHE_DIR=/tmp/cryozeta-pixi-cache
     cd /app/CryoZeta
+    pixi run --locked -e '{{ CRYOZETA_ENV }}' build-prepare-ui
+    rm -rf src/cryozeta/runner/ui/node_modules
     pixi install --locked -e '{{ CRYOZETA_ENV }}'
     pixi run --locked -e '{{ CRYOZETA_ENV }}' build-teaser
     # Populate the Python binding package before the image becomes read-only.
@@ -73,8 +92,13 @@ From: ubuntu:24.04
             exec bash /app/CryoZeta/large_inference_demo.sh --env '{{ CRYOZETA_ENV }}' \
                 --gpu "${CUDA_VISIBLE_DEVICES:-0}" --output-dir "$PWD/output/large_examples" "$@"
             ;;
-        ''|-h|--help)
-            echo 'Usage: apptainer run --nv --bind /path/to/assets:/assets:ro IMAGE {standard|large} [options]'
+        prepare-ui)
+            shift
+            exec pixi run --manifest-path /app/CryoZeta --no-install --frozen \
+                -e '{{ CRYOZETA_ENV }}' cryozeta-prepare ui --port "${CRYOZETA_PREP_UI_PORT:-8501}" "$@"
             ;;
-        *) echo "Unknown pipeline '$1'. Use standard or large." >&2; exit 2 ;;
+        ''|-h|--help)
+            echo 'Usage: apptainer run --nv --bind /path/to/assets:/assets:ro IMAGE {standard|large|prepare-ui} [options]'
+            ;;
+        *) echo "Unknown pipeline '$1'. Use standard, large, or prepare-ui." >&2; exit 2 ;;
     esac

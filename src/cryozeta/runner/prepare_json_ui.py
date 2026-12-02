@@ -1,0 +1,236 @@
+# Copyright (C) 2026 KiharaLab, Purdue University
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Serve the JSON preparation UI and its local prediction jobs."""
+
+from __future__ import annotations
+
+import http.server
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import time
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
+
+from cryozeta.runner.prepare_jobs import HerdrJobs, Job
+
+UI_DIR = Path(__file__).resolve().parent / "ui" / "dist"
+PROJECT_ROOT = Path(os.environ.get("PIXI_PROJECT_ROOT", UI_DIR.parents[4]))
+RUN_SCRIPT = PROJECT_ROOT / "inference_demo.sh"
+
+
+class _Server(http.server.ThreadingHTTPServer):
+    def __init__(self, port: int):
+        self.jobs: HerdrJobs | None = None
+        super().__init__(("127.0.0.1", port), _Handler)
+        self.sessions: dict[str, Job] = {}
+        if executable := shutil.which("herdr"):
+            self.jobs = HerdrJobs(executable)
+
+    def is_running(self, session: str) -> bool:
+        return self.jobs is not None and self.jobs.running(self.sessions[session])
+
+    def server_close(self):
+        super().server_close()
+        if self.jobs is not None:
+            self.jobs.close()
+
+
+class _Handler(http.server.SimpleHTTPRequestHandler):
+    server: _Server
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=str(UI_DIR), **kwargs)
+
+    def parse_request(self):
+        if not super().parse_request():
+            return False
+        allowed = {
+            f"{host}:{self.server.server_port}" for host in ("localhost", "127.0.0.1")
+        }
+        if self.headers.get("Host") not in allowed:
+            self.send_error(403)
+            return False
+        return True
+
+    def do_GET(self):
+        url = urlsplit(self.path)
+        if url.path not in {"/api/logs", "/api/status"}:
+            return super().do_GET()
+        session = parse_qs(url.query).get("session", [""])[0]
+        if session not in self.server.sessions:
+            self._respond(404, error="Unknown session")
+        elif url.path == "/api/status":
+            self._respond(200, running=self.server.is_running(session))
+        else:
+            self._stream_logs(session, self.server.sessions[session].log)
+
+    def do_POST(self):
+        origin = self.headers.get("Origin")
+        if origin is not None and origin != f"http://{self.headers['Host']}":
+            self._respond(403, error="Cross-origin request")
+            return
+        try:
+            payload = self._read_json()
+            if self.path == "/api/launch":
+                self._launch(payload)
+            elif self.path == "/api/terminate":
+                self._terminate(payload.get("session"))
+            else:
+                self._respond(404, error="Not found")
+        except ValueError as e:
+            self._respond(400, error=str(e))
+        except subprocess.CalledProcessError as e:
+            self._respond(500, error=e.stderr.strip() or str(e))
+        except (OSError, subprocess.TimeoutExpired) as e:
+            self._respond(500, error=str(e))
+
+    def _read_json(self) -> dict:
+        if self.headers.get_content_type() != "application/json":
+            raise ValueError("Expected application/json")
+        size = int(self.headers.get("Content-Length", "0"))
+        if not 0 < size <= 16 * 1024 * 1024:
+            raise ValueError("Invalid request size")
+        payload = json.loads(self.rfile.read(size))
+        if not isinstance(payload, dict):
+            raise ValueError("Expected a JSON object")
+        return payload
+
+    def _respond(self, status: int, **data):
+        body = json.dumps(data).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _launch(self, payload: dict):
+        entries = payload.get("entries")
+        config = payload.get("config")
+        if not isinstance(entries, list) or not entries or not isinstance(config, dict):
+            raise ValueError("Entries and launch configuration are required")
+        json_path = _required_path(config, "json_path")
+        output_dir = _required_path(config, "output_dir")
+        gpu = config.get("gpu", "")
+        seed = str(config.get("seeds") or "101")
+        if not isinstance(gpu, str) or not re.fullmatch(r"[0-9]+(,[0-9]+)*", gpu):
+            raise ValueError("Enter comma-separated GPU indices")
+        if not re.fullmatch(r"[0-9]+", seed):
+            raise ValueError("Enter a single integer seed")
+        if not RUN_SCRIPT.is_file():
+            raise FileNotFoundError(f"Inference launcher not found: {RUN_SCRIPT}")
+        jobs = self.server.jobs
+        if jobs is None:
+            raise FileNotFoundError(
+                "Install Herdr to start predictions from a native checkout"
+            )
+
+        mode = "cryozeta-interpolate" if config.get("interpolation") else "cryozeta"
+        args = [
+            "bash",
+            str(RUN_SCRIPT),
+            "--mode",
+            mode,
+            "--gpu",
+            gpu,
+            "--seeds",
+            seed,
+            "--input-json",
+            str(json_path),
+            "--output-dir",
+            str(output_dir),
+        ]
+        if env := os.environ.get("PIXI_ENVIRONMENT_NAME"):
+            args.extend(["--env", env])
+        for field in ("n_sample", "n_step", "n_cycle", "num_select"):
+            if field in config:
+                value = config[field]
+                if type(value) is not int or value <= 0:
+                    raise ValueError(f"{field} must be a positive integer")
+                args.extend(["--" + field.replace("_", "-"), str(value)])
+        for field in ("skip_detection", "skip_inference"):
+            if config.get(field):
+                args.append("--" + field.replace("_", "-"))
+        if not config.get("skip_combine"):
+            args.append("--combine")
+
+        output_dir.mkdir(parents=True, exist_ok=True)
+        json_path.parent.mkdir(parents=True, exist_ok=True)
+        json_path.write_text(json.dumps(entries, indent=4) + "\n", encoding="utf-8")
+        session = f"cryozeta-{uuid4().hex[:12]}"
+        log = output_dir / f"{session}.log"
+        self.server.sessions[session] = jobs.launch(session, args, log)
+        self._respond(200, session=session, message="Prediction started")
+
+    def _terminate(self, session):
+        if not isinstance(session, str) or session not in self.server.sessions:
+            self._respond(404, error="Unknown session")
+            return
+        if self.server.jobs is not None:
+            self.server.jobs.terminate(self.server.sessions[session])
+        self._respond(200, message="Prediction stopped")
+
+    def _stream_logs(self, session: str, path: Path):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        offset = 0
+        try:
+            while True:
+                running = self.server.is_running(session)
+                if path.is_file():
+                    with path.open("rb") as log:
+                        log.seek(offset)
+                        while line := log.readline():
+                            if running and not line.endswith(b"\n"):
+                                break
+                            offset = log.tell()
+                            for part in line.decode(errors="replace").splitlines():
+                                self.wfile.write(f"data: {part}\n\n".encode())
+                if not running:
+                    self.wfile.write(b"event: done\ndata: finished\n\n")
+                    return
+                self.wfile.write(b": heartbeat\n\n")
+                time.sleep(1)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+
+def _required_path(config: dict, field: str) -> Path:
+    value = config.get(field)
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{field} is required")
+    return Path(value.strip()).expanduser().resolve()
+
+
+def _on_terminate(_signum, _frame):
+    raise KeyboardInterrupt
+
+
+def run_server(port: int = 8501):
+    if not (UI_DIR / "index.html").is_file():
+        raise FileNotFoundError(
+            "UI build missing. Run `pixi run build-prepare-ui` from the checkout."
+        )
+    previous = signal.signal(signal.SIGTERM, _on_terminate)
+    try:
+        with _Server(port) as server:
+            print(
+                f"Serving CryoZeta UI at http://127.0.0.1:{server.server_port}",
+                flush=True,
+            )
+            server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+if __name__ == "__main__":
+    run_server()

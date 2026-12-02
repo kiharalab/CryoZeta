@@ -21,8 +21,10 @@ cryozeta-inference = "cryozeta.runner.inference:cli"
 cryozeta-combine = "cryozeta.runner.combine:app"
 cryozeta-cycle-predict = "cryozeta.runner.cycle_predict:main"
 cryozeta-combine-stages = "cryozeta.runner.combine_stages:main"
+cryozeta-prepare = "cryozeta.runner.prepare_json:app"
 
 [tool.setuptools.package-data]
+"cryozeta.runner" = ["ui/dist/index.html", "ui/dist/assets/*"]
 "cryozeta.third_party.fpf" = [
     "LICENSE", "NOTICE", "*.md", "*.json", "third_party_licenses/*.txt",
     "opt_core/kernels/*.PROTENIX_LICENSE", "opt_core/kernels/*/NOTICE",
@@ -49,7 +51,8 @@ scripts = ["env_setup.sh"]
 download-assets = "python -c \"from huggingface_hub import snapshot_download; snapshot_download('KiharaLab/CryoZeta', repo_type='model', local_dir='assets', ignore_patterns=['apptainer/*'])\""
 clone-teaser = "test -d externals/TEASER-plusplus || (mkdir -p externals && git clone --depth 1 https://github.com/MIT-SPARK/TEASER-plusplus.git externals/TEASER-plusplus)"
 build-teaser = { cmd = "test -f externals/TEASER-plusplus/build/libteaser.so || (cmake -S externals/TEASER-plusplus -B externals/TEASER-plusplus/build -DCMAKE_BUILD_TYPE=Release -DBUILD_PYTHON_BINDINGS=ON -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF && cmake --build externals/TEASER-plusplus/build -j$(nproc))", depends-on = ["clone-teaser"] }
-setup = { cmd = "sh -c 'echo \"==> Detected PIXI_ENV: $PIXI_ENV\" && if [ \"$PIXI_ENV\" != \"default\" ]; then echo \"==> Installing environment: $PIXI_ENV\" && pixi install -e \"$PIXI_ENV\"; fi && echo \"==> Setup complete!\"'", depends-on = ["download-assets", "build-teaser"] }
+setup = { cmd = "echo '==> Setup complete!'", depends-on = ["download-assets", "build-teaser"] }
+build-prepare-ui = { cmd = "npm ci && npm run build", cwd = "src/cryozeta/runner/ui" }
 
 
 [tool.pixi.dependencies]
@@ -69,6 +72,7 @@ cuda-nvrtc = ">=12.8.93,<13"
 gxx = ">=13,<13.3"
 gcc = ">=13,<13.3"
 
+# The upstream wheels provide the exact CUDA variants used by the locked environments.
 [tool.pixi.feature.cu12.pypi-dependencies]
 torch = { url = "https://download-r2.pytorch.org/whl/cu128/torch-2.11.0%2Bcu128-cp312-cp312-manylinux_2_28_x86_64.whl" }
 torchvision = { url = "https://download-r2.pytorch.org/whl/cu128/torchvision-0.26.0%2Bcu128-cp312-cp312-manylinux_2_28_x86_64.whl" }
@@ -129,22 +133,12 @@ open3d = ">=0.19.0"
 small-gicp = "<2.0"
 vesper = { git = "https://github.com/kiharalab/VESPER_CUDA.git", branch = "main" }
 
-[tool.pixi.feature.x86-64]
-platforms = ["linux-64-cu13"]
-
-[tool.pixi.feature.arm64]
-platforms = ["linux-aarch64-cuda-13-0-glibc-2-35"]
-
 [tool.pixi.feature.dev.pypi-dependencies]
 prek = ">=0.3.2"
 ruff = ">=0.12.0"
 
 [tool.pixi.environments]
-default = { features = ["cu13", "x86-64"], solve-group = "cu13" }
+default = { features = ["cu13"], solve-group = "cu13" }
 cu12 = { features = ["cu12"], solve-group = "cu12" }
-cu13 = { features = ["cu13", "x86-64"], solve-group = "cu13" }
-cu13-arm64 = { features = ["cu13", "arm64"], solve-group = "cu13-arm64" }
-dev = { features = ["dev", "cu13", "x86-64"], solve-group = "cu13" }
+dev = { features = ["dev", "cu13"], solve-group = "cu13" }
 dev-cu12 = { features = ["dev", "cu12"], solve-group = "cu12" }
-dev-cu13 = { features = ["dev", "cu13", "x86-64"], solve-group = "cu13" }
-dev-cu13-arm64 = { features = ["dev", "cu13", "arm64"], solve-group = "cu13-arm64" }

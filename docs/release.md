@@ -4,7 +4,7 @@
 
 1. Use `pyproject.toml` as the version source. Match the README badge and News, the Apptainer version label, and the filenames in the [Apptainer guide](apptainer.md). Regenerate `pixi.lock` with `pixi lock` if the package metadata or dependencies change. Checkpoint filenames have their own version.
 2. Open a release preparation PR and merge it into `main`. GitHub requires a PR for changes to `main`. From a clean `main` checkout, fetch the remote and verify that `HEAD` matches `origin/main`. Record that commit and use it on every build host.
-3. Run `pixi lock --check`. On each supported runtime, substitute `default`, `cu12`, or `cu13-arm64` for `ENV` below. Include focused tests for any additional code that changed.
+3. Run `pixi lock --check`. Use `default` on both x86-64 and ARM64 for CUDA 13.2 and `cu12` on x86-64 for CUDA 12.8. Include focused tests for any additional code that changed.
 
 ```bash
 pixi install --locked -e ENV
@@ -25,7 +25,11 @@ apptainer run --nv --bind "$assets:/assets:ro" "$image" large \
     --example 9nb5 --output-dir "$PWD/smoke/large"
 ```
 
-Confirm the standard run produced nonempty prediction CIFs and fitted scores, and the staged run produced a nonempty merged CIF. Check the logs for application failures. Put the verified images in a dedicated artifact directory and create and verify their checksums there:
+Confirm the standard run produced nonempty prediction CIFs and fitted scores, and the staged run produced a nonempty merged CIF. Check the logs for application failures.
+
+Run `apptainer run "$image" prepare-ui --port 8501` and open `http://127.0.0.1:8501` using the [GUI instructions](apptainer.md#prepare-input-in-a-browser). Import and download an example JSON. In the Launch dialog, skip all three stages and confirm the test job starts and its log reaches the browser.
+
+Put the verified images in a dedicated artifact directory and create and verify their checksums there:
 
 ```bash
 for image in ./*.sif; do
@@ -49,12 +53,12 @@ done
        --notes-file /path/to/release-notes.md
    ```
 
-3. Upload the verified images and checksums to the `apptainer/` directory of `KiharaLab/CryoZeta`. With `hf` authenticated, run the following from an environment that provides the CLI. The local artifact directory should contain the images and their checksum files.
+3. Upload the verified images, checksums, and the [Herdr 0.9.1 license](https://github.com/herdrdev/herdr/blob/v0.9.1/LICENSE) to the `apptainer/` directory of `KiharaLab/CryoZeta`. Save the license in the local artifact directory as `Herdr-0.9.1-LICENSE.txt`. With `hf` authenticated, run the following from an environment that provides the CLI.
 
    ```bash
    hf upload KiharaLab/CryoZeta /path/to/artifacts apptainer \
        --repo-type model --include "CryoZeta-$tag-*.sif" \
-       --include "CryoZeta-$tag-*.sif.sha256" \
+       --include "CryoZeta-$tag-*.sif.sha256" --include "Herdr-0.9.1-LICENSE.txt" \
        --commit-message "Add CryoZeta $tag Apptainer images"
    ```
 

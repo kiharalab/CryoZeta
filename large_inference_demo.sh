@@ -22,7 +22,7 @@ Usage: large_inference_demo.sh [OPTIONS]
 Run CryoZeta large complex inference pipeline (cycle prediction with stage-wise EM filtering).
 
 Options:
-  -e, --env ENV       Pixi environment name (default, cu12, cu13, cu13-arm64, …)
+  -e, --env ENV       Pixi environment name (default, cu12, dev, dev-cu12)
                       or CUDA major version (12 or 13).
                       Overrides auto-detection and PIXI_ENV / CRYOZETA_CUDA.
   -g, --gpu IDS       Comma-separated GPU device IDs (e.g. "0", "0,1").
@@ -228,7 +228,7 @@ fi
 mkdir -p "${dump_dir}"
 
 echo "==> Preparing single-entry input from ${input_json_path}"
-python3 - "${input_json_path}" "${selected_input_json}" "${cycle_input_json}" "${dump_dir}" "${selected_entry}" <<'PY'
+"${PIXI_RUN[@]}" python - "${input_json_path}" "${selected_input_json}" "${cycle_input_json}" "${dump_dir}" "${selected_entry}" <<'PY'
 import json
 import sys
 from pathlib import Path
