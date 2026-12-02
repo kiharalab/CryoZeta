@@ -9,8 +9,9 @@ packages and build TEASER++.
 apptainer build --fakeroot CryoZeta-v0.2.0-cu13-x86_64.sif Apptainer.def
 ```
 
-The recipe defaults to x86-64 CUDA 13.2. Select the CUDA 12.8 environment
-on x86-64 or build the ARM64 image on an ARM64 host.
+Use the standard x86-64 image with NVIDIA driver R595 or newer. Build the
+x86-64 compatibility image for drivers R570–R594, or build the ARM64 image
+on ARM64 for driver R580 or newer.
 
 ```bash
 apptainer build --fakeroot --build-arg CRYOZETA_ENV=cu12 \
@@ -82,6 +83,6 @@ pixi run --locked cryozeta-prepare ui --port 8501
 ```
 
 Install `tmux` on the native host to launch jobs from the UI. Use
-`pixi run -e cu12 --locked cryozeta-prepare ui` to launch jobs with CUDA 12.8.
+`pixi run -e cu12 --locked cryozeta-prepare ui` for the x86-64 compatibility setup.
 The terminal JSON tool also provides `create`, `append`, and `validate`
 subcommands.
