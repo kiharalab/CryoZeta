@@ -59,3 +59,29 @@ apptainer run --nv --bind "$assets:/assets:ro" "$image" large --example 9nb5
 
 Use `standard --help` or `large --help` after the image path for the options
 supported by the corresponding native launch script.
+
+## Prepare input in a browser
+
+```bash
+apptainer run --nv --bind "$assets:/assets:ro" "$image" prepare-ui --port 8501
+```
+
+Open <http://127.0.0.1:8501> to import, edit, validate, and download input
+JSON or launch an inference job. The Launch dialog shows live logs and
+can stop the job. Use paths visible inside the container for the input
+maps, MSAs, JSON file, and output directory. You can omit `--nv` and the
+assets mount when using only the JSON editor. The server listens on
+loopback. For a remote host, forward the port with
+`ssh -L 8501:127.0.0.1:8501 user@host`.
+
+From a native checkout with Node.js 18+ and npm installed:
+
+```bash
+pixi run --locked build-prepare-ui
+pixi run --locked cryozeta-prepare ui --port 8501
+```
+
+Install `tmux` on the native host to launch jobs from the UI. Use
+`pixi run -e cu12 --locked cryozeta-prepare ui` to launch jobs with CUDA 12.8.
+The terminal JSON tool also provides `create`, `append`, and `validate`
+subcommands.

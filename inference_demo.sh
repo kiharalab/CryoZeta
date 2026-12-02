@@ -38,6 +38,15 @@ Options:
                       Gaussian-blurred and re-thresholded (Li) to build the
                       mask; predicted residues outside it are removed from
                       the output structures.
+  --seeds SEEDS       Inference seed (default: 101).
+  --n-sample N        Diffusion samples (default: 5).
+  --n-step N          Diffusion steps (default: 20).
+  --n-cycle N         Model cycles (default: 10).
+  --num-select N      Number of results to combine (default: number of samples).
+  --skip-detection    Reuse existing detection results.
+  --skip-inference    Reuse existing inference results.
+  --combine           Also combine results in single-model mode.
+  --skip-combine      Skip result combination.
   --overwrite         Re-run even if outputs already exist.
   -h, --help          Show this help message and exit.
 
@@ -66,6 +75,14 @@ cli_checkpoint=""
 cli_interp_checkpoint=""
 cli_overwrite="false"
 cli_mask_filter="false"
+N_sample=5
+N_step=20
+N_cycle=10
+seed=101
+num_select=""
+skip_detection=false
+skip_inference=false
+combine=""
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -90,6 +107,24 @@ while [ $# -gt 0 ]; do
         --interp-checkpoint)
             [ -z "${2:-}" ] && { echo "ERROR: $1 requires an argument" >&2; usage; exit 1; }
             cli_interp_checkpoint="$2"; shift 2 ;;
+        --seeds|--n-sample|--n-step|--n-cycle|--num-select)
+            [ -z "${2:-}" ] && { echo "ERROR: $1 requires an argument" >&2; exit 1; }
+            case "$1" in
+                --seeds) seed="$2" ;;
+                --n-sample) N_sample="$2" ;;
+                --n-step) N_step="$2" ;;
+                --n-cycle) N_cycle="$2" ;;
+                --num-select) num_select="$2" ;;
+            esac
+            shift 2 ;;
+        --skip-detection)
+            skip_detection=true; shift ;;
+        --skip-inference)
+            skip_inference=true; shift ;;
+        --combine)
+            combine=true; shift ;;
+        --skip-combine)
+            combine=false; shift ;;
         --overwrite)
             cli_overwrite="true"; shift ;;
         --mask-filter)
@@ -135,11 +170,8 @@ PIXI_PREFIX="$("${PIXI_RUN[@]}" bash -c 'echo $CONDA_PREFIX')"
 export CUDA_HOME="${PIXI_PREFIX}"
 
 # ── Inference parameters ──────────────────────────────────────────────────────
-N_sample=5
-N_step=20
-N_cycle=10
-seed=101
 mode="${cli_mode:-combined}"  # cryozeta, cryozeta-interpolate, or combined
+num_select="${num_select:-$N_sample}"
 overwrite="${cli_overwrite}"
 use_mask_filter="${cli_mask_filter}"
 checkpoint_path="${cli_checkpoint:-${ASSETS_DIR}/cryozeta-v0.0.1.safetensors}"
@@ -170,17 +202,17 @@ if [ ! -f "${input_json_path}" ]; then
     exit 1
 fi
 
-if [ ! -f "${detection_checkpoint_path}" ]; then
+if [ "$skip_detection" = false ] && [ ! -f "${detection_checkpoint_path}" ]; then
     echo "ERROR: Detection checkpoint not found: ${detection_checkpoint_path}" >&2
     exit 1
 fi
 
-if [ "$mode" != "cryozeta-interpolate" ] && [ ! -f "${checkpoint_path}" ]; then
+if [ "$skip_inference" = false ] && [ "$mode" != "cryozeta-interpolate" ] && [ ! -f "${checkpoint_path}" ]; then
     echo "ERROR: CryoZeta checkpoint not found: ${checkpoint_path}" >&2
     exit 1
 fi
 
-if [ "$mode" != "cryozeta" ] && [ ! -f "${checkpoint_interpolation_path}" ]; then
+if [ "$skip_inference" = false ] && [ "$mode" != "cryozeta" ] && [ ! -f "${checkpoint_interpolation_path}" ]; then
     echo "ERROR: CryoZeta-Interpolate checkpoint not found: ${checkpoint_interpolation_path}" >&2
     exit 1
 fi
@@ -191,12 +223,14 @@ em_overwrite_flag=""
 
 # ── Step 1: Atom detection (single GPU) ──────────────────────────────────────
 # Outputs to: ${dump_dir}/<name>/CryoZeta-Detection/
-CUDA_VISIBLE_DEVICES=${gpu_ids} "${PIXI_RUN[@]}" cryozeta-detection json-run \
-    "${input_json_path}" "${dump_dir}" --device cuda --checkpoint-path "${detection_checkpoint_path}" ${em_overwrite_flag}
+if [ "$skip_detection" = false ]; then
+    CUDA_VISIBLE_DEVICES=${gpu_ids} "${PIXI_RUN[@]}" cryozeta-detection json-run \
+        "${input_json_path}" "${dump_dir}" --device cuda --checkpoint-path "${detection_checkpoint_path}" ${em_overwrite_flag}
+fi
 
 # ── Step 2: CryoZeta inference (single GPU) ──────────────────────────────────
 # Outputs to: ${dump_dir}/<name>/CryoZeta/seed_<seed>/
-if [ "$mode" = "combined" ] || [ "$mode" = "cryozeta" ]; then
+if [ "$skip_inference" = false ] && [ "$mode" != "cryozeta-interpolate" ]; then
     CUDA_VISIBLE_DEVICES=${gpu_ids} "${PIXI_RUN[@]}" cryozeta-inference \
     --seeds "${seed}" \
     --load_checkpoint_path "${checkpoint_path}" \
@@ -213,7 +247,7 @@ if [ "$mode" = "combined" ] || [ "$mode" = "cryozeta" ]; then
 fi
 
 # Outputs to: ${dump_dir}/<name>/CryoZeta-Interpolate/seed_<seed>/
-if [ "$mode" = "combined" ] || [ "$mode" = "cryozeta-interpolate" ]; then
+if [ "$skip_inference" = false ] && [ "$mode" != "cryozeta" ]; then
     CUDA_VISIBLE_DEVICES=${gpu_ids} "${PIXI_RUN[@]}" cryozeta-inference \
     --seeds "${seed}" \
     --load_checkpoint_path "${checkpoint_interpolation_path}" \
@@ -231,10 +265,10 @@ fi
 
 # ── Step 3: Combine best results (CPU only) ──────────────────────────────────
 # Outputs to: ${dump_dir}/<name>/CryoZeta-Final/
-if [ "$mode" = "combined" ]; then
+if [ "$combine" = true ] || { [ -z "$combine" ] && [ "$mode" = combined ]; }; then
     "${PIXI_RUN[@]}" cryozeta-combine \
     --dump-dir "${dump_dir}" \
     --input-json-path "${input_json_path}" \
     --seeds "${seed}" \
-    --num-select "${N_sample}"
+    --num-select "${num_select}"
 fi

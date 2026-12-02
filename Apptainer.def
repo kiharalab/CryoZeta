@@ -28,7 +28,7 @@ From: ubuntu:24.04
     apt-get update
     apt-get install -y --no-install-recommends \
         build-essential ca-certificates cmake curl git libgl1 libglib2.0-0t64 libgomp1 \
-        libxrender1
+        libxrender1 nodejs npm tmux
     rm -rf /var/lib/apt/lists/*
 
     pixi_version=0.84.2
@@ -51,6 +51,8 @@ From: ubuntu:24.04
     esac
     export PIXI_CACHE_DIR=/tmp/cryozeta-pixi-cache
     cd /app/CryoZeta
+    pixi run --locked -e '{{ CRYOZETA_ENV }}' build-prepare-ui
+    rm -rf src/cryozeta/runner/ui/node_modules
     pixi install --locked -e '{{ CRYOZETA_ENV }}'
     pixi run --locked -e '{{ CRYOZETA_ENV }}' build-teaser
     # Populate the Python binding package before the image becomes read-only.
@@ -77,8 +79,13 @@ From: ubuntu:24.04
             exec bash /app/CryoZeta/large_inference_demo.sh --env '{{ CRYOZETA_ENV }}' \
                 --gpu "${CUDA_VISIBLE_DEVICES:-0}" --output-dir "$PWD/output/large_examples" "$@"
             ;;
-        ''|-h|--help)
-            echo 'Usage: apptainer run --nv --bind /path/to/assets:/assets:ro IMAGE {standard|large} [options]'
+        prepare-ui)
+            shift
+            exec pixi run --manifest-path /app/CryoZeta --no-install --frozen \
+                -e '{{ CRYOZETA_ENV }}' cryozeta-prepare ui --port "${CRYOZETA_PREP_UI_PORT:-8501}" "$@"
             ;;
-        *) echo "Unknown pipeline '$1'. Use standard or large." >&2; exit 2 ;;
+        ''|-h|--help)
+            echo 'Usage: apptainer run --nv --bind /path/to/assets:/assets:ro IMAGE {standard|large|prepare-ui} [options]'
+            ;;
+        *) echo "Unknown pipeline '$1'. Use standard, large, or prepare-ui." >&2; exit 2 ;;
     esac

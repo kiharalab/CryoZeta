@@ -17,6 +17,8 @@ lock
 build/
 develop-eggs/
 dist/
+node_modules/
+*.tsbuildinfo
 *.sif
 *.sif.sha256
 downloads/

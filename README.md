@@ -189,6 +189,9 @@ confidence outputs or help migrating an older command, see the
 
 ## Usage
 
+The browser-based input editor supports JSON import and export, launching a
+prediction, and following its logs. See the [native and Apptainer GUI instructions](docs/apptainer.md#prepare-input-in-a-browser).
+
 ### Quick Start
 
 ```bash
