@@ -73,18 +73,22 @@ DEMOS = ["inference_demo.sh", "large_inference_demo.sh"]
 @pytest.mark.parametrize(
     ("host", "request_", "expected"),
     [
-        ("gb10", None, "cu13-arm64"),
-        ("gb10", "13", "cu13-arm64"),
-        ("gb10", "cu13", "cu13-arm64"),
-        ("gb10", "dev-cu13", "dev-cu13-arm64"),
-        ("gb10", "cu13-arm64", "cu13-arm64"),
+        ("gb10", None, "default"),
+        ("gb10", "13", "default"),
+        ("gb10", "default", "default"),
+        ("gb10", "cu13", "default"),
+        ("gb10", "dev", "dev"),
+        ("gb10", "dev-cu13", "dev"),
+        ("gb10", "dev-cu13-arm64", "dev"),
+        ("gb10", "cu13-arm64", "default"),
         ("a6000", None, "default"),
         ("a6000", "13", "default"),
-        ("a6000", "cu13", "cu13"),
-        ("a6000", "cu13-arm64", "cu13"),
+        ("a6000", "cu13", "default"),
+        ("a6000", "cu13-arm64", "default"),
+        ("a6000", "dev-cu13", "dev"),
         ("a6000", "12", "cu12"),
         ("rtx5090", None, "cu12"),
-        ("arm64-no-driver", None, "cu13-arm64"),
+        ("arm64-no-driver", None, "default"),
         ("x86-no-driver", None, "default"),
     ],
 )
@@ -97,7 +101,7 @@ def test_demo_env(tmp_path, demo, host, request_, expected):
 @pytest.mark.parametrize("demo", DEMOS)
 @pytest.mark.parametrize(
     ("host", "inherited", "expected"),
-    [("gb10", "cu13", "cu13-arm64"), ("a6000", "cu12", "cu12")],
+    [("gb10", "cu13", "default"), ("a6000", "cu12", "cu12")],
 )
 def test_demo_inherited_pixi_env(tmp_path, demo, host, inherited, expected):
     chosen, result = _run(
@@ -107,7 +111,7 @@ def test_demo_inherited_pixi_env(tmp_path, demo, host, inherited, expected):
 
 
 @pytest.mark.parametrize("demo", DEMOS)
-@pytest.mark.parametrize("request_", ["12", "cu12", "default", "dev", "dev-cu12"])
+@pytest.mark.parametrize("request_", ["12", "cu12", "dev-cu12"])
 def test_demo_rejects_x86_only_env_on_arm64(tmp_path, demo, request_):
     chosen, result = _run(tmp_path, "gb10", ["bash", demo, "-g", "0", "-e", request_])
     assert chosen is None
@@ -129,8 +133,8 @@ def test_demo_rejects_old_driver_on_arm64(tmp_path, demo):
 @pytest.mark.parametrize(
     ("host", "expected"),
     [
-        ("gb10", "cu13-arm64"),
-        ("gh200", "cu13-arm64"),
+        ("gb10", "default"),
+        ("gh200", "default"),
         ("a6000", "default"),
         ("rtx5090", "cu12"),
     ],
@@ -143,9 +147,9 @@ def test_memory_profile_env(tmp_path, script, host, expected):
 @pytest.mark.parametrize(
     ("host", "cryozeta_cuda", "expected"),
     [
-        ("gb10", "13", "cu13-arm64"),
-        ("gb10", "cu13", "cu13-arm64"),
-        ("gb10", "12", "cu13-arm64"),
+        ("gb10", "13", "default"),
+        ("gb10", "cu13", "default"),
+        ("gb10", "12", "default"),
         ("a6000", "13", "default"),
         ("a6000", "bogus", "default"),
     ],

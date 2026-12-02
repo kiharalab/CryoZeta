@@ -4,7 +4,7 @@
 
 1. Use `pyproject.toml` as the version source. Match the README badge and News, the Apptainer version label, and the filenames in the [Apptainer guide](apptainer.md). Regenerate `pixi.lock` with `pixi lock` if the package metadata or dependencies change. Checkpoint filenames have their own version.
 2. Open a release preparation PR and merge it into `main`. GitHub requires a PR for changes to `main`. From a clean `main` checkout, fetch the remote and verify that `HEAD` matches `origin/main`. Record that commit and use it on every build host.
-3. Run `pixi lock --check`. On each supported runtime, substitute `default`, `cu12`, or `cu13-arm64` for `ENV` below. Include focused tests for any additional code that changed.
+3. Run `pixi lock --check`. Use `default` on both x86-64 and ARM64 for CUDA 13.2 and `cu12` on x86-64 for CUDA 12.8. Include focused tests for any additional code that changed.
 
 ```bash
 pixi install --locked -e ENV

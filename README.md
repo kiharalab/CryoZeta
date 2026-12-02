@@ -18,14 +18,18 @@ Kihara Lab EM server: https://em.kiharalab.org/algorithm/CryoZeta
 
 ## News
 
-### CryoZeta 0.2.0
+### 2026-12-02 — CryoZeta 0.2.0
 
-CryoZeta now selects optimized CUDA kernels automatically. Confidence outputs are opt-in.
+CryoZeta selects optimized CUDA kernels automatically. Confidence outputs are opt-in. The default CUDA 13.2 setup supports x86-64 and ARM64, including NVIDIA DGX Spark.
 
 - **A100 80 GB** — 7LS5, **6,966 tokens**, 2 h 53 min from map detection to export.
 - **RTX A6000 48 GB** — 9PHF, **5,250 tokens**, 3 h 46 min from feature generation to export with cached detection results.
 
 Both runs used one GPU and precomputed MSAs. Timings exclude MSA preparation.
+
+### 2026-04-22 — Apptainer packaging
+
+The bundled image and launch scripts are available on [Hugging Face](https://huggingface.co/KiharaLab/CryoZeta/tree/main/apptainer).
 
 ## Apptainer
 
@@ -42,9 +46,25 @@ Estimated time: < 15 minutes
 ### Hardware Requirements
 
 - NVIDIA GPU with **compute capability 8.0 or newer (SM80+)** and at least 32 GB of GPU memory.
-- NVIDIA driver that reports CUDA 13.2 or newer for the default environment, or CUDA 12.8 or newer for `cu12`.
+- Linux x86-64 with glibc 2.31 or newer, or ARM64 with glibc 2.35 or newer.
+- On x86-64, a driver that reports CUDA 13.2 or newer for the default environment, or CUDA 12.8 or newer for `cu12`. On ARM64, a CUDA 13.0 or newer driver for the default environment.
 
-### 1. Install pixi
+### 1. Install host tools and Pixi
+
+Native setup uses Git, CMake 3.16 or newer, and Make to build TEASER++. Pixi supplies Python, the CUDA toolkit, and the C/C++ compilers. Install the native tools and shared libraries if your system does not already provide them.
+
+<details>
+<summary><b>Ubuntu 24.04 package example</b></summary>
+
+```bash
+sudo apt install ca-certificates curl git cmake make libgl1 libglib2.0-0t64 libgomp1 libxrender1
+```
+
+On Ubuntu 22.04, use `libglib2.0-0` in place of `libglib2.0-0t64`.
+
+</details>
+
+Install Pixi for your host architecture:
 
 ```bash
 curl -fsSL https://pixi.sh/install.sh | bash
@@ -90,49 +110,18 @@ CUDA 11 environments (`cu11` and `dev-cu11`) have been removed. Update existing 
 <details>
 <summary><b>ARM64 with CUDA 13.2 (e.g., NVIDIA DGX Spark)</b></summary>
 
-On ARM64 (`aarch64`) hosts, such as the NVIDIA DGX Spark, use the `cu13-arm64`
-environment. It has the same PyTorch (2.15.0+cu132), Triton (3.9.0), and CUDA
-(13.2) versions as `cu13`, built for ARM64.
-
-The host needs the following:
-
-- glibc 2.35 or newer (Ubuntu 22.04 or newer). The only Python 3.12 aarch64
-  wheel of `open3d` requires glibc 2.35.
-- A GPU with compute capability 8.0 or higher.
-- A driver for CUDA 13.0 or newer. CUDA minor-version compatibility lets the
-  CUDA 13.2 runtime run on a CUDA 13.0 driver. DGX OS has a CUDA 13.0 driver.
-- The `aarch64` build of Pixi. The installer selects it from `uname -m`.
-
-To set up CryoZeta and run the demo:
-
 ```bash
-pixi run -e cu13-arm64 setup
-bash inference_demo.sh          # selects cu13-arm64 on aarch64
+pixi run setup
+bash inference_demo.sh
 ```
 
-Pixi does not select the ARM64 environment for you. Pass `-e cu13-arm64` to
-every `pixi run` and `pixi shell` command, including the commands in later
-sections. Without `-e`, Pixi uses the `default` environment, which is x86 only.
-
-The launch scripts select it for you. On ARM64, `inference_demo.sh`,
-`large_inference_demo.sh`, and `env_setup.sh` change `13` and `cu13` to
-`cu13-arm64`, and `dev-cu13` to `dev-cu13-arm64`. They do not accept the
-x86-only environments `default`, `cu12`, `dev`, and `dev-cu12`.
-
-The ARM64 environment differs from `cu13` in two ways:
-
-- `pixi install` builds `biotite` 1.0.1 and `biotraj` 1.2.2 from source,
-  because neither has an aarch64 wheel. The first install took 12 minutes on a
-  DGX Spark.
-- `cu13-arm64` has its own solve group, so some package versions differ from
-  `cu13`. For example, `open3d` is 0.20.0 on ARM64 and 0.19.0 on x86.
-
-The ARM64 setup from PR #9 was tested on a DGX Spark (GB10, compute capability 12.1, driver 580,
-Ubuntu 24.04) with the bundled example. It is not tested on GH200 or GB200.
+Pixi picks the ARM64 packages automatically. The first setup builds Biotite
+and Biotraj from source using the Pixi toolchain. CUDA minor-version
+compatibility allows the CUDA 13.2 runtime on a CUDA 13.0 driver.
 
 </details>
 
-If you need to download assets separately, use the `download-assets` task. On ARM64, pass `-e cu13-arm64`.
+If you need to download assets separately, use the `download-assets` task.
 
 ```bash
 pixi run download-assets
@@ -152,9 +141,9 @@ The auto-detection logic combines both:
 
 | Compute Capability | Driver CUDA | Selected Environment | CUDA Toolkit | PyTorch | Triton |
 |---|---|---|---|---|---|
-| >= 8.0 on x86-64 | >= 13.2 | `default` (cu13) | 13.2 | 2.15.0 | 3.9.0 |
+| >= 8.0 on x86-64 | >= 13.2 | `default` | 13.2 | 2.15.0 | 3.9.0 |
 | >= 8.0 on x86-64 | >= 12.8 and < 13.2 | `cu12` | 12.8 | 2.11.0 | 3.6.0 |
-| >= 8.0 on ARM64 (`aarch64`) | >= 13.0 | `cu13-arm64` | 13.2 | 2.15.0 | 3.9.0 |
+| >= 8.0 on ARM64 (`aarch64`) | >= 13.0 | `default` | 13.2 | 2.15.0 | 3.9.0 |
 
 > **Tip:** Run `nvidia-smi` to see both the driver version and the maximum CUDA
 > version your driver supports. Use `pixi list` to see the runtime installed
@@ -170,9 +159,6 @@ pixi shell
 
 # CUDA 12.8
 pixi shell -e cu12
-
-# CUDA 13.2 on ARM64
-pixi shell -e cu13-arm64
 ```
 
 Outside a Pixi shell, pass `--env cu12` to the demo or set `CRYOZETA_CUDA=12`.
@@ -183,14 +169,16 @@ pixi run -e cu12 cryozeta-detection json-run assets/examples/example.json output
 pixi install -e cu12
 ```
 
-| Environment | CUDA | Description |
-|-------------|------|-------------|
-| `default`, `cu13` | 13.2 | Default CUDA runtime |
-| `cu12` | 12.8 | CUDA 12 runtime |
-| `dev`, `dev-cu13` | 13.2 | CUDA 13 with development tools |
-| `dev-cu12` | 12.8 | CUDA 12 with development tools |
-| `cu13-arm64` | 13.2 | CUDA 13 for ARM64 hosts |
-| `dev-cu13-arm64` | 13.2 | CUDA 13 for ARM64 with development tools |
+| Environment | CUDA | Hosts | Use |
+|-------------|------|-------|-----|
+| `default` | 13.2 | x86-64, ARM64 | Inference |
+| `dev` | 13.2 | x86-64, ARM64 | Development |
+| `cu12` | 12.8 | x86-64 | Inference |
+| `dev-cu12` | 12.8 | x86-64 | Development |
+
+For existing Pixi commands, replace `cu13` and `cu13-arm64` with `default`, or
+`dev-cu13` and `dev-cu13-arm64` with `dev`. The demo launchers still accept the
+old names as aliases.
 
 </details>
 

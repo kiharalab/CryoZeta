@@ -129,22 +129,12 @@ open3d = ">=0.19.0"
 small-gicp = "<2.0"
 vesper = { git = "https://github.com/kiharalab/VESPER_CUDA.git", branch = "main" }
 
-[tool.pixi.feature.x86-64]
-platforms = ["linux-64-cu13"]
-
-[tool.pixi.feature.arm64]
-platforms = ["linux-aarch64-cuda-13-0-glibc-2-35"]
-
 [tool.pixi.feature.dev.pypi-dependencies]
 prek = ">=0.3.2"
 ruff = ">=0.12.0"
 
 [tool.pixi.environments]
-default = { features = ["cu13", "x86-64"], solve-group = "cu13" }
+default = { features = ["cu13"], solve-group = "cu13" }
 cu12 = { features = ["cu12"], solve-group = "cu12" }
-cu13 = { features = ["cu13", "x86-64"], solve-group = "cu13" }
-cu13-arm64 = { features = ["cu13", "arm64"], solve-group = "cu13-arm64" }
-dev = { features = ["dev", "cu13", "x86-64"], solve-group = "cu13" }
+dev = { features = ["dev", "cu13"], solve-group = "cu13" }
 dev-cu12 = { features = ["dev", "cu12"], solve-group = "cu12" }
-dev-cu13 = { features = ["dev", "cu13", "x86-64"], solve-group = "cu13" }
-dev-cu13-arm64 = { features = ["dev", "cu13", "arm64"], solve-group = "cu13-arm64" }

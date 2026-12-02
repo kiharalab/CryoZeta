@@ -9,7 +9,7 @@
 # ── Customising the CUDA environment ─────────────────────────────────────────
 # Priority (highest → lowest):
 #   1. PIXI_ENVIRONMENT_NAME  – set automatically by `pixi shell -e <env>`
-#   2. CRYOZETA_CUDA           – 12 for cu12, 13 for default (cu13-arm64 on ARM64), or an environment name
+#   2. CRYOZETA_CUDA           – 12 for cu12, 13 for default, or an environment name
 #   3. Auto-detection from GPU compute capability and driver version
 
 PROJECT_ROOT="${PIXI_PROJECT_ROOT:-$(cd "$(dirname "$0")" && pwd)}"

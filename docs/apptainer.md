@@ -15,7 +15,8 @@ on x86-64 or build the ARM64 image on an ARM64 host.
 ```bash
 apptainer build --fakeroot --build-arg CRYOZETA_ENV=cu12 \
     CryoZeta-v0.2.0-cu12-x86_64.sif Apptainer.def
-apptainer build --fakeroot --build-arg CRYOZETA_ENV=cu13-arm64 \
+# On an ARM64 build host
+apptainer build --fakeroot \
     CryoZeta-v0.2.0-cu13-arm64.sif Apptainer.def
 ```
 

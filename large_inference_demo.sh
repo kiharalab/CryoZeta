@@ -22,7 +22,7 @@ Usage: large_inference_demo.sh [OPTIONS]
 Run CryoZeta large complex inference pipeline (cycle prediction with stage-wise EM filtering).
 
 Options:
-  -e, --env ENV       Pixi environment name (default, cu12, cu13, cu13-arm64, …)
+  -e, --env ENV       Pixi environment name (default, cu12, dev, dev-cu12)
                       or CUDA major version (12 or 13).
                       Overrides auto-detection and PIXI_ENV / CRYOZETA_CUDA.
   -g, --gpu IDS       Comma-separated GPU device IDs (e.g. "0", "0,1").
