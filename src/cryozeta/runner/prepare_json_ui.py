@@ -27,12 +27,32 @@ class _Server(http.server.ThreadingHTTPServer):
         super().__init__(("127.0.0.1", port), _Handler)
         self.sessions: dict[str, Path] = {}
         self.tmux = ["tmux", "-L", f"cryozeta-ui-{uuid4().hex[:12]}"]
+        self.tmux_env = os.environ.copy()
+        prefix = self.tmux_env.get("CONDA_PREFIX")
+        tmux_path = shutil.which("tmux")
+        if prefix and tmux_path and not Path(tmux_path).is_relative_to(prefix):
+            # A system tmux needs its own ncurses ABI. Keep the host GPU libraries.
+            library_paths = self.tmux_env.pop("LD_LIBRARY_PATH", "").split(":")
+            system_paths = [
+                path for path in library_paths if path and path != f"{prefix}/lib"
+            ]
+            if system_paths:
+                self.tmux_env["LD_LIBRARY_PATH"] = ":".join(system_paths)
+
+    def run_tmux(
+        self, *args: str, check: bool = True
+    ) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [*self.tmux, *args],
+            check=check,
+            capture_output=True,
+            text=True,
+            env=self.tmux_env,
+        )
 
     def is_running(self, session: str) -> bool:
         return (
-            subprocess.run(
-                [*self.tmux, "has-session", "-t", f"={session}"], capture_output=True
-            ).returncode
+            self.run_tmux("has-session", "-t", f"={session}", check=False).returncode
             == 0
         )
 
@@ -158,22 +178,8 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
         session = f"cryozeta-{uuid4().hex[:12]}"
         log = output_dir / f"{session}.log"
         command = f"{shlex.join(args)} 2>&1 | tee -- {shlex.quote(str(log))}"
-        subprocess.run(
-            [
-                *self.server.tmux,
-                "new-session",
-                "-d",
-                "-s",
-                session,
-                "bash",
-                "-o",
-                "pipefail",
-                "-c",
-                command,
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
+        self.server.run_tmux(
+            "new-session", "-d", "-s", session, "bash", "-o", "pipefail", "-c", command
         )
         self.server.sessions[session] = log
         attach = shlex.join([*self.server.tmux, "attach", "-t", session])
@@ -184,12 +190,7 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
             self._respond(404, error="Unknown session")
             return
         if self.server.is_running(session):
-            subprocess.run(
-                [*self.server.tmux, "kill-session", "-t", f"={session}"],
-                check=True,
-                capture_output=True,
-                text=True,
-            )
+            self.server.run_tmux("kill-session", "-t", f"={session}")
         self._respond(200, message=f"Session {session} stopped")
 
     def _stream_logs(self, session: str, path: Path):
