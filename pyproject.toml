@@ -49,7 +49,7 @@ scripts = ["env_setup.sh"]
 download-assets = "python -c \"from huggingface_hub import snapshot_download; snapshot_download('KiharaLab/CryoZeta', repo_type='model', local_dir='assets', ignore_patterns=['apptainer/*'])\""
 clone-teaser = "test -d externals/TEASER-plusplus || (mkdir -p externals && git clone --depth 1 https://github.com/MIT-SPARK/TEASER-plusplus.git externals/TEASER-plusplus)"
 build-teaser = { cmd = "test -f externals/TEASER-plusplus/build/libteaser.so || (cmake -S externals/TEASER-plusplus -B externals/TEASER-plusplus/build -DCMAKE_BUILD_TYPE=Release -DBUILD_PYTHON_BINDINGS=ON -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF && cmake --build externals/TEASER-plusplus/build -j$(nproc))", depends-on = ["clone-teaser"] }
-setup = { cmd = "sh -c 'echo \"==> Detected PIXI_ENV: $PIXI_ENV\" && if [ \"$PIXI_ENV\" != \"default\" ]; then echo \"==> Installing environment: $PIXI_ENV\" && pixi install -e \"$PIXI_ENV\"; fi && echo \"==> Setup complete!\"'", depends-on = ["download-assets", "build-teaser"] }
+setup = { cmd = "echo '==> Setup complete!'", depends-on = ["download-assets", "build-teaser"] }
 
 
 [tool.pixi.dependencies]
@@ -69,6 +69,7 @@ cuda-nvrtc = ">=12.8.93,<13"
 gxx = ">=13,<13.3"
 gcc = ">=13,<13.3"
 
+# The upstream wheels provide the exact CUDA variants used by the locked environments.
 [tool.pixi.feature.cu12.pypi-dependencies]
 torch = { url = "https://download-r2.pytorch.org/whl/cu128/torch-2.11.0%2Bcu128-cp312-cp312-manylinux_2_28_x86_64.whl" }
 torchvision = { url = "https://download-r2.pytorch.org/whl/cu128/torchvision-0.26.0%2Bcu128-cp312-cp312-manylinux_2_28_x86_64.whl" }

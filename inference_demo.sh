@@ -175,12 +175,12 @@ if [ ! -f "${detection_checkpoint_path}" ]; then
     exit 1
 fi
 
-if [ ! -f "${checkpoint_path}" ]; then
+if [ "$mode" != "cryozeta-interpolate" ] && [ ! -f "${checkpoint_path}" ]; then
     echo "ERROR: CryoZeta checkpoint not found: ${checkpoint_path}" >&2
     exit 1
 fi
 
-if [ ! -f "${checkpoint_interpolation_path}" ]; then
+if [ "$mode" != "cryozeta" ] && [ ! -f "${checkpoint_interpolation_path}" ]; then
     echo "ERROR: CryoZeta-Interpolate checkpoint not found: ${checkpoint_interpolation_path}" >&2
     exit 1
 fi

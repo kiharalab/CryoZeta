@@ -228,7 +228,7 @@ fi
 mkdir -p "${dump_dir}"
 
 echo "==> Preparing single-entry input from ${input_json_path}"
-python3 - "${input_json_path}" "${selected_input_json}" "${cycle_input_json}" "${dump_dir}" "${selected_entry}" <<'PY'
+"${PIXI_RUN[@]}" python - "${input_json_path}" "${selected_input_json}" "${cycle_input_json}" "${dump_dir}" "${selected_entry}" <<'PY'
 import json
 import sys
 from pathlib import Path
