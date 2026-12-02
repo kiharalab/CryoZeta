@@ -445,6 +445,8 @@ pixi run -e dev prek run
 
 </details>
 
+See the [release guide](docs/release.md) for the maintainer workflow.
+
 ## Acknowledgements
 
 CryoZeta is built upon **[Protenix](https://github.com/bytedance/Protenix)** and **[OpenFold](https://github.com/aqlaboratory/openfold)**. If you use CryoZeta, please also cite their work.

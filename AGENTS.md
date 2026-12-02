@@ -39,6 +39,8 @@ Preserve the reference's output dtype, rounding boundaries, masking, reduction s
 
 ## Commits and releases
 
+See [the release guide](docs/release.md) for build, verification, and publishing commands.
+
 - Use Conventional Commits (`type(scope): summary`). Keep each kernel optimization in its own commit. Group changes that must ship together, such as a manifest and its regenerated lockfile. Use the body for compatibility changes, benchmark settings, and evidence that would be hard to recover from the diff.
 - Before committing, run `pixi run --locked -e dev prek run` on the staged files. Use `dev-cu12` or `dev-cu13-arm64` on the corresponding runtime. Run focused tests and checkpoint-backed GPU benchmarks separately and record the results in the change or release notes.
 - Use `pyproject.toml` as the package version source. Use a patch bump for compatible fixes, a minor bump for features and intentional pre-1.0 compatibility changes, and describe breaking CLI, runtime, or output changes in the release notes. Match the README version, Apptainer image label and filename, and annotated Git tag `vMAJOR.MINOR.PATCH` to the package version. Checkpoint filenames carry their own version.
