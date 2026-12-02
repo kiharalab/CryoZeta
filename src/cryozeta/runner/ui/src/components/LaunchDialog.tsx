@@ -22,6 +22,8 @@ interface LaunchConfig {
   skip_combine: boolean;
 }
 
+const ACTIVE_JOB_KEY = "cryozeta.active-job";
+
 export function LaunchDialog({ entries }: LaunchDialogProps) {
   const [open, setOpen] = useState(false);
   const [launching, setLaunching] = useState(false);
@@ -93,6 +95,23 @@ export function LaunchDialog({ entries }: LaunchDialogProps) {
     };
   }, [closeEventSource]);
 
+  useEffect(() => {
+    const session = localStorage.getItem(ACTIVE_JOB_KEY);
+    if (!session) return;
+    const abort = new AbortController();
+    fetch(`/api/status?session=${encodeURIComponent(session)}`, { signal: abort.signal })
+      .then((response) => {
+        if (response.ok) {
+          setSessionName(session);
+          connectToLogs(session);
+        } else if (response.status === 404) {
+          localStorage.removeItem(ACTIVE_JOB_KEY);
+        }
+      })
+      .catch(() => {});
+    return () => abort.abort();
+  }, [connectToLogs]);
+
   const handleLaunch = async () => {
     setLaunching(true);
     setResult(null);
@@ -108,6 +127,7 @@ export function LaunchDialog({ entries }: LaunchDialogProps) {
         setResult({ ok: true, message: body.message || "Job launched" });
         const session = body.session;
         if (session) {
+          localStorage.setItem(ACTIVE_JOB_KEY, session);
           setSessionName(session);
           connectToLogs(session);
         }
@@ -139,6 +159,7 @@ export function LaunchDialog({ entries }: LaunchDialogProps) {
   };
 
   const handleNewJob = () => {
+    localStorage.removeItem(ACTIVE_JOB_KEY);
     setSessionName(null);
     setLogLines([]);
     setResult(null);
@@ -215,7 +236,7 @@ export function LaunchDialog({ entries }: LaunchDialogProps) {
                 className="btn-sm rounded-lg bg-red-600 text-white font-semibold hover:bg-red-500
                            shadow-sm transition-all inline-flex items-center gap-1.5"
               >
-                <Square className="h-3 w-3 fill-current" /> Terminate
+                <Square className="h-3 w-3 fill-current" /> Stop job
               </button>
             )}
             {!jobRunning && (
@@ -244,8 +265,7 @@ export function LaunchDialog({ entries }: LaunchDialogProps) {
               <Terminal className="h-4 w-4 text-emerald-700" />
             </div>
             <div>
-              <h3 className="text-sm font-semibold">Launch CryoZeta Job</h3>
-              <p className="text-[11px] text-muted-foreground">Runs in a new tmux session</p>
+              <h3 className="text-sm font-semibold">Launch Prediction</h3>
             </div>
           </div>
           <button onClick={handleClose} className="btn-icon text-slate-400 hover:text-slate-600">
@@ -381,7 +401,7 @@ export function LaunchDialog({ entries }: LaunchDialogProps) {
                        inline-flex items-center gap-2"
           >
             {launching ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Rocket className="h-3.5 w-3.5" />}
-            {launching ? "Launching..." : "Launch in tmux"}
+            {launching ? "Starting..." : "Start prediction"}
           </button>
         </div>
       </div>

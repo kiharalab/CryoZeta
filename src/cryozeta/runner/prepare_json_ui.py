@@ -1,7 +1,7 @@
 # Copyright (C) 2026 KiharaLab, Purdue University
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Serve the JSON preparation UI and its local tmux jobs."""
+"""Serve the JSON preparation UI and its local prediction jobs."""
 
 from __future__ import annotations
 
@@ -9,13 +9,15 @@ import http.server
 import json
 import os
 import re
-import shlex
 import shutil
+import signal
 import subprocess
 import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
+
+from cryozeta.runner.prepare_jobs import HerdrJobs, Job
 
 UI_DIR = Path(__file__).resolve().parent / "ui" / "dist"
 PROJECT_ROOT = Path(os.environ.get("PIXI_PROJECT_ROOT", UI_DIR.parents[4]))
@@ -24,37 +26,19 @@ RUN_SCRIPT = PROJECT_ROOT / "inference_demo.sh"
 
 class _Server(http.server.ThreadingHTTPServer):
     def __init__(self, port: int):
+        self.jobs: HerdrJobs | None = None
         super().__init__(("127.0.0.1", port), _Handler)
-        self.sessions: dict[str, Path] = {}
-        self.tmux = ["tmux", "-L", f"cryozeta-ui-{uuid4().hex[:12]}"]
-        self.tmux_env = os.environ.copy()
-        prefix = self.tmux_env.get("CONDA_PREFIX")
-        tmux_path = shutil.which("tmux")
-        if prefix and tmux_path and not Path(tmux_path).is_relative_to(prefix):
-            # A system tmux needs its own ncurses ABI. Keep the host GPU libraries.
-            library_paths = self.tmux_env.pop("LD_LIBRARY_PATH", "").split(":")
-            system_paths = [
-                path for path in library_paths if path and path != f"{prefix}/lib"
-            ]
-            if system_paths:
-                self.tmux_env["LD_LIBRARY_PATH"] = ":".join(system_paths)
-
-    def run_tmux(
-        self, *args: str, check: bool = True
-    ) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            [*self.tmux, *args],
-            check=check,
-            capture_output=True,
-            text=True,
-            env=self.tmux_env,
-        )
+        self.sessions: dict[str, Job] = {}
+        if executable := shutil.which("herdr"):
+            self.jobs = HerdrJobs(executable)
 
     def is_running(self, session: str) -> bool:
-        return (
-            self.run_tmux("has-session", "-t", f"={session}", check=False).returncode
-            == 0
-        )
+        return self.jobs is not None and self.jobs.running(self.sessions[session])
+
+    def server_close(self):
+        super().server_close()
+        if self.jobs is not None:
+            self.jobs.close()
 
 
 class _Handler(http.server.SimpleHTTPRequestHandler):
@@ -84,7 +68,7 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
         elif url.path == "/api/status":
             self._respond(200, running=self.server.is_running(session))
         else:
-            self._stream_logs(session, self.server.sessions[session])
+            self._stream_logs(session, self.server.sessions[session].log)
 
     def do_POST(self):
         origin = self.headers.get("Origin")
@@ -103,7 +87,7 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
             self._respond(400, error=str(e))
         except subprocess.CalledProcessError as e:
             self._respond(500, error=e.stderr.strip() or str(e))
-        except OSError as e:
+        except (OSError, subprocess.TimeoutExpired) as e:
             self._respond(500, error=str(e))
 
     def _read_json(self) -> dict:
@@ -140,8 +124,11 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
             raise ValueError("Enter a single integer seed")
         if not RUN_SCRIPT.is_file():
             raise FileNotFoundError(f"Inference launcher not found: {RUN_SCRIPT}")
-        if not shutil.which("tmux"):
-            raise FileNotFoundError("Install tmux to launch jobs from the browser")
+        jobs = self.server.jobs
+        if jobs is None:
+            raise FileNotFoundError(
+                "Install Herdr to start predictions from a native checkout"
+            )
 
         mode = "cryozeta-interpolate" if config.get("interpolation") else "cryozeta"
         args = [
@@ -177,21 +164,16 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
         json_path.write_text(json.dumps(entries, indent=4) + "\n", encoding="utf-8")
         session = f"cryozeta-{uuid4().hex[:12]}"
         log = output_dir / f"{session}.log"
-        command = f"{shlex.join(args)} 2>&1 | tee -- {shlex.quote(str(log))}"
-        self.server.run_tmux(
-            "new-session", "-d", "-s", session, "bash", "-o", "pipefail", "-c", command
-        )
-        self.server.sessions[session] = log
-        attach = shlex.join([*self.server.tmux, "attach", "-t", session])
-        self._respond(200, session=session, message=f"Attach with: {attach}")
+        self.server.sessions[session] = jobs.launch(session, args, log)
+        self._respond(200, session=session, message="Prediction started")
 
     def _terminate(self, session):
         if not isinstance(session, str) or session not in self.server.sessions:
             self._respond(404, error="Unknown session")
             return
-        if self.server.is_running(session):
-            self.server.run_tmux("kill-session", "-t", f"={session}")
-        self._respond(200, message=f"Session {session} stopped")
+        if self.server.jobs is not None:
+            self.server.jobs.terminate(self.server.sessions[session])
+        self._respond(200, message="Prediction stopped")
 
     def _stream_logs(self, session: str, path: Path):
         self.send_response(200)
@@ -227,19 +209,27 @@ def _required_path(config: dict, field: str) -> Path:
     return Path(value.strip()).expanduser().resolve()
 
 
+def _on_terminate(_signum, _frame):
+    raise KeyboardInterrupt
+
+
 def run_server(port: int = 8501):
     if not (UI_DIR / "index.html").is_file():
         raise FileNotFoundError(
             "UI build missing. Run `pixi run build-prepare-ui` from the checkout."
         )
-    with _Server(port) as server:
-        print(
-            f"Serving CryoZeta UI at http://127.0.0.1:{server.server_port}", flush=True
-        )
-        try:
+    previous = signal.signal(signal.SIGTERM, _on_terminate)
+    try:
+        with _Server(port) as server:
+            print(
+                f"Serving CryoZeta UI at http://127.0.0.1:{server.server_port}",
+                flush=True,
+            )
             server.serve_forever()
-        except KeyboardInterrupt:
-            pass
+    except KeyboardInterrupt:
+        pass
+    finally:
+        signal.signal(signal.SIGTERM, previous)
 
 
 if __name__ == "__main__":

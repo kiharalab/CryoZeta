@@ -67,13 +67,11 @@ supported by the corresponding native launch script.
 apptainer run --nv --bind "$assets:/assets:ro" "$image" prepare-ui --port 8501
 ```
 
-Open <http://127.0.0.1:8501> to import, edit, validate, and download input
-JSON or launch an inference job. The Launch dialog shows live logs and
-can stop the job. Use paths visible inside the container for the input
-maps, MSAs, JSON file, and output directory. You can omit `--nv` and the
-assets mount when using only the JSON editor. The server listens on
-loopback. For a remote host, forward the port with
-`ssh -L 8501:127.0.0.1:8501 user@host`.
+1. Open <http://127.0.0.1:8501> in your browser. Choose **Import** to open an existing input JSON, or fill in the form to create one. Use **Download** to save the input JSON.
+2. Choose **Launch**, enter where to save the input and the results, select the GPU, and click **Start prediction**. Use paths visible inside the container for maps, MSAs, and output.
+3. Open **Job Output** to follow the log or choose **Stop job** to stop the prediction. You can close the browser and return to the same address to check the job. Keep the preparation server running.
+
+The image includes [Herdr](https://herdr.dev/) to manage jobs in the background. The browser provides the job controls. You can omit `--nv` and the assets mount when using only the JSON editor. For a remote host, forward the port with `ssh -L 8501:127.0.0.1:8501 user@host` before opening the page.
 
 From a native checkout with Node.js 18+ and npm installed:
 
@@ -82,7 +80,7 @@ pixi run --locked build-prepare-ui
 pixi run --locked cryozeta-prepare ui --port 8501
 ```
 
-Install `tmux` on the native host to launch jobs from the UI. Use
+For a native checkout, install [Herdr 0.9.1 or newer](https://herdr.dev/) to launch jobs from the browser. Use
 `pixi run -e cu12 --locked cryozeta-prepare ui` for the x86-64 compatibility setup.
 The terminal JSON tool also provides `create`, `append`, and `validate`
 subcommands.
