@@ -3,7 +3,7 @@
 ## Prepare the release revision
 
 1. Use `pyproject.toml` as the version source. Match the README badge and News, the Apptainer version label, and the filenames in the [Apptainer guide](apptainer.md). Regenerate `pixi.lock` with `pixi lock` if the package metadata or dependencies change. Checkpoint filenames have their own version.
-2. Merge the release preparation PR. From a clean `main` checkout, fetch the remote and verify that `HEAD` matches `origin/main`. Record that commit and use it on every build host.
+2. Open a release preparation PR and merge it into `main`. GitHub requires a PR for changes to `main`. From a clean `main` checkout, fetch the remote and verify that `HEAD` matches `origin/main`. Record that commit and use it on every build host.
 3. Run `pixi lock --check`. On each supported runtime, substitute `default`, `cu12`, or `cu13-arm64` for `ENV` below. Include focused tests for any additional code that changed.
 
 ```bash
@@ -64,6 +64,10 @@ done
 
 ## Automate the Hugging Face upload
 
-A manually dispatched release job can run step 3 after the GPU smoke tests pass. Give the job the release tag and access to the verified artifact directory. Check the image labels and run `sha256sum --check` on each checksum before uploading. Use a fine-grained `HF_TOKEN` stored as a secret and scoped to write to `KiharaLab/CryoZeta`.
+A manually dispatched release job can run step 3 after the GPU smoke tests pass. Run it on the build host or a runner with the verified artifact directory mounted. This lets the several-gigabyte images go directly to Hugging Face. Keep the files at the same path until the upload succeeds. If interrupted, rerun the same `hf upload` folder command to resume.
+
+1. Create a fine-grained token in [Hugging Face settings](https://huggingface.co/settings/tokens) with write access to `KiharaLab/CryoZeta`.
+2. In GitHub, open **Settings → Environments**, create a `release` environment, and add `HF_TOKEN` as an environment secret. Set `environment: release` on the upload job and expose the secret only to the upload step as `HF_TOKEN: ${{ secrets.HF_TOKEN }}`.
+3. Pass the release tag and artifact directory to the job. Check the image labels and run `sha256sum --check` on each checksum before uploading. Use the locked `hf` CLI via `pixi run --locked hf upload` on the runner.
 
 Upload new versioned filenames and update `apptainer/README.md` to link to them. Leave `apptainer/CryoZeta.sif` available for users of the legacy launchers. Automating the builds as well requires x86-64 and ARM64 build hosts and access to compatible GPUs for verification.
