@@ -1,0 +1,80 @@
+Bootstrap: docker
+From: ubuntu:24.04
+
+%arguments
+    CRYOZETA_ENV=default
+
+%labels
+    org.opencontainers.image.title CryoZeta
+    org.cryozeta.version 0.2.0
+    org.opencontainers.image.source https://github.com/kiharalab/CryoZeta
+    org.cryozeta.pixi.environment {{ CRYOZETA_ENV }}
+
+%files
+    pyproject.toml /app/CryoZeta/pyproject.toml
+    pixi.lock /app/CryoZeta/pixi.lock
+    README.md /app/CryoZeta/README.md
+    LICENSE /app/CryoZeta/LICENSE
+    WEIGHT_LICENSE.md /app/CryoZeta/WEIGHT_LICENSE.md
+    env_setup.sh /app/CryoZeta/env_setup.sh
+    inference_demo.sh /app/CryoZeta/inference_demo.sh
+    large_inference_demo.sh /app/CryoZeta/large_inference_demo.sh
+    scripts/detect_pixi_env.sh /app/CryoZeta/scripts/detect_pixi_env.sh
+    src /app/CryoZeta/src
+
+%post
+    set -eu
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update
+    apt-get install -y --no-install-recommends \
+        build-essential ca-certificates cmake curl git libgl1 libglib2.0-0t64 libgomp1 \
+        libxrender1
+    rm -rf /var/lib/apt/lists/*
+
+    pixi_version=0.84.2
+    pixi_archive="pixi-$(uname -m)-unknown-linux-musl.tar.gz"
+    curl -fsSL "https://github.com/prefix-dev/pixi/releases/download/v${pixi_version}/${pixi_archive}" \
+        -o /tmp/pixi.tar.gz
+    tar -xzf /tmp/pixi.tar.gz -C /usr/local/bin pixi
+    rm /tmp/pixi.tar.gz
+
+    # Supply the virtual CUDA version while building on a host without a GPU.
+    case '{{ CRYOZETA_ENV }}' in
+        default) export CONDA_OVERRIDE_CUDA=13.2 ;;
+        cu12) export CONDA_OVERRIDE_CUDA=12.8 ;;
+        cu13-arm64) export CONDA_OVERRIDE_CUDA=13.0 ;;
+        *) echo 'Use default, cu12, or cu13-arm64 for CRYOZETA_ENV' >&2; exit 1 ;;
+    esac
+    export PIXI_CACHE_DIR=/tmp/cryozeta-pixi-cache
+    cd /app/CryoZeta
+    pixi install --locked -e '{{ CRYOZETA_ENV }}'
+    pixi run --locked -e '{{ CRYOZETA_ENV }}' build-teaser
+    # Populate the Python binding package before the image becomes read-only.
+    pixi run --frozen -e '{{ CRYOZETA_ENV }}' python -c 'import teaserpp_python'
+    mkdir -p /assets
+    rm -rf "$PIXI_CACHE_DIR"
+
+%environment
+    export CRYOZETA_ASSETS_DIR="${CRYOZETA_ASSETS_DIR:-/assets}"
+    export CRYOZETA_CACHE_DIR="${CRYOZETA_CACHE_DIR:-${HOME}/.cache/cryozeta}"
+    export TORCH_EXTENSIONS_DIR="${TORCH_EXTENSIONS_DIR:-${CRYOZETA_CACHE_DIR}/torch_extensions}"
+    export TORCHINDUCTOR_CACHE_DIR="${TORCHINDUCTOR_CACHE_DIR:-${CRYOZETA_CACHE_DIR}/inductor}"
+    export TRITON_CACHE_DIR="${TRITON_CACHE_DIR:-${CRYOZETA_CACHE_DIR}/triton}"
+
+%runscript
+    case "${1:-}" in
+        standard)
+            shift
+            exec bash /app/CryoZeta/inference_demo.sh --env '{{ CRYOZETA_ENV }}' \
+                --gpu "${CUDA_VISIBLE_DEVICES:-0}" --output-dir "$PWD/output/example" "$@"
+            ;;
+        large)
+            shift
+            exec bash /app/CryoZeta/large_inference_demo.sh --env '{{ CRYOZETA_ENV }}' \
+                --gpu "${CUDA_VISIBLE_DEVICES:-0}" --output-dir "$PWD/output/large_examples" "$@"
+            ;;
+        ''|-h|--help)
+            echo 'Usage: apptainer run --nv --bind /path/to/assets:/assets:ro IMAGE {standard|large} [options]'
+            ;;
+        *) echo "Unknown pipeline '$1'. Use standard or large." >&2; exit 2 ;;
+    esac
