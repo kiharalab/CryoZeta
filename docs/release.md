@@ -25,7 +25,11 @@ apptainer run --nv --bind "$assets:/assets:ro" "$image" large \
     --example 9nb5 --output-dir "$PWD/smoke/large"
 ```
 
-Confirm the standard run produced nonempty prediction CIFs and fitted scores, and the staged run produced a nonempty merged CIF. Check the logs for application failures. Put the verified images in a dedicated artifact directory and create and verify their checksums there:
+Confirm the standard run produced nonempty prediction CIFs and fitted scores, and the staged run produced a nonempty merged CIF. Check the logs for application failures.
+
+Run `apptainer run "$image" prepare-ui --port 8501` and open `http://127.0.0.1:8501` using the [GUI instructions](apptainer.md#prepare-input-in-a-browser). Import and download an example JSON. In the Launch dialog, skip all three stages and confirm the test job starts in tmux and its log reaches the browser.
+
+Put the verified images in a dedicated artifact directory and create and verify their checksums there:
 
 ```bash
 for image in ./*.sif; do
