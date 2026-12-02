@@ -1,5 +1,6 @@
 # CryoZeta
 
+[![Version](https://img.shields.io/badge/version-0.2.0-blue)](pyproject.toml)
 [![Python](https://img.shields.io/badge/python-3.12-blue?logo=python)](https://python.org)
 [![CUDA](https://img.shields.io/badge/CUDA-13.2%20%7C%2012.8-green?logo=nvidia)](https://developer.nvidia.com/cuda-toolkit)
 [![pixi](https://img.shields.io/badge/pixi-0.84.2-blue?logo=pixi)](https://pixi.sh)
@@ -15,35 +16,24 @@ CryoZeta is a de novo macromolecular structure modeling tool that integrates cry
 Kihara Lab website: https://kiharalab.org/
 Kihara Lab EM server: https://em.kiharalab.org/algorithm/CryoZeta
 
-## Latest Updates
+## News
 
-- **2026-04-22: Apptainer Packaging**
+### CryoZeta 0.2.0
 
-  - CryoZeta is also packaged for Apptainer on Hugging Face:
-    <https://huggingface.co/KiharaLab/CryoZeta/tree/main/apptainer>
-  - The Apptainer package is already bundled as a container image; please read
-    the Apptainer README there for download and usage instructions.
+CryoZeta now selects optimized CUDA kernels automatically. Confidence outputs are opt-in.
 
-- **2026-03-20: Large Complex Inference**
+- **A100 80 GB** — 7LS5, **6,966 tokens**, 2 h 53 min from map detection to export.
+- **RTX A6000 48 GB** — 9PHF, **5,250 tokens**, 3 h 46 min from feature generation to export with cached detection results.
 
-  - For modeling large complexes (>2800 residues or nucleotides), we recommend using the large-complex inference mode.
+Both runs used one GPU and precomputed MSAs. Timings exclude MSA preparation.
 
-- **2026-03-09: Memory Optimization**
+## Apptainer
 
-  - Optimize CUDA memory allocation
-  - Supported up to ~2,800 residues/nucleotides with ~2,000 support points.
-
-### Run this checkout with the Hugging Face Apptainer image
-
-Use an image with a CUDA 13.2 or CUDA 12.8 runtime that meets the hardware
-requirements below. The bind mount replaces the CryoZeta source and uses the
-runtime bundled in the image. Both Hugging Face launch scripts inherit the mount.
-Pass your downloaded image and assets paths to the launcher as usual.
-
-```bash
-export APPTAINER_BINDPATH="${APPTAINER_BINDPATH:+${APPTAINER_BINDPATH},}$PWD/src:/app/CryoZeta/src:ro"
-bash /path/to/run_cryozeta.sh --sif /path/to/CryoZeta.sif --gpu 0 input.json output /path/to/assets
-```
+Build a SIF from this checkout with [Apptainer.def](Apptainer.def). The image
+uses the same locked Pixi environment and launch scripts as the native setup.
+It reads checkpoints, CCD files, and examples from an external assets directory.
+See the [Apptainer guide](docs/apptainer.md) for build, download, and launch
+commands.
 
 ## Setup
 
@@ -151,45 +141,10 @@ The auto-detection logic combines both:
 | >= 8.0 on x86-64 | >= 12.8 and < 13.2 | `cu12` | 12.8 | 2.11.0 | 3.6.0 |
 | >= 8.0 on ARM64 (`aarch64`) | >= 13.0 | `cu13-arm64` | 13.2 | 2.15.0 | 3.9.0 |
 
-The demo uses PyTorch LayerNorm and, for unmasked point–residue attention,
-PyTorch scaled dot-product attention. Inference defaults to pure Triton
-triangle attention and BioKernels triangle multiplication on their supported
-CUDA configurations. Unsupported calls use bounded PyTorch triangle attention
-and native PyTorch triangle multiplication. Pair-bias attention uses PyTorch
-by default. Trunk inference uses BF16 or FP32, and diffusion conditioning and
-denoising run in FP32.
-
-**cuEquivariance (cuEq) has been removed** from the inference backends and
-environment dependencies. Remove all `--use_cuequivariance_*` options from
-existing commands.
-
-See [inference kernels and baselines](docs/inference-kernels.md) for the
-native PyTorch reference flags, hardware support, and measurements of numerical
-differences and fitting ranks.
-Older launchers can still pass
-`--use_deepspeed_evo_attention`; inference uses the native backend.
-
-Both inference commands skip the confidence head by default. Raw structures
-follow diffusion sample order, and superimposed poses are ranked by map-fit
-score. Default runs do not compute PAE, pLDDT, PDE, or confidence rankings.
-Use `--infer_setting.use_confidence_head true` only to reproduce legacy runs
-that used the confidence head.
-
-The detector uses a fused Triton GeGLU kernel for eligible large BF16
-projections during eager CUDA inference.
-Eligible large BF16 activations also fuse the cast after GroupNorm with SiLU.
-The activation kernel takes the element count at runtime so different map
-sizes share a compiled kernel. The Triton sources live in
-[`src/cryozeta/kernels`](src/cryozeta/kernels).
-
-The detector CLI's `--compile` option compiles the whole model with PyTorch.
-To compare output differences, first-call time, and warmed latency across batch
-sizes and window sizes with your checkpoint, run:
-
-```bash
-pixi run python scripts/profile_detection_compile.py assets/cryozeta-detection-v0.0.1.safetensors
-pixi run python scripts/profile_detection_compile.py assets/cryozeta-detection-v0.0.1.safetensors --whole-model
-```
+CryoZeta selects optimized CUDA kernels automatically. Raw structures follow
+diffusion sample order, and fitted structures are ranked by map-fit score. For
+confidence outputs or help migrating an older command, see the
+[inference settings guide](docs/inference-kernels.md).
 
 > **Tip:** Run `nvidia-smi` to see both the driver version and the maximum CUDA
 > version your driver supports. Use `pixi list` to see the runtime installed
@@ -267,7 +222,7 @@ This script runs detection, cycle prediction, and stage combination for the sele
 
 #### Multi-chain stages
 
-Each inference stage models up to 2800 residues at once. Chains are packed
+By default, each inference stage models up to 2,800 polymer residues. Chains are packed
 round-robin across entities (one copy per entity per pass, longest entity
 first), so a single step can model several chains from distinct entities
 together. Pass `--max-residues-per-stage` to lower the budget and force more
@@ -283,12 +238,6 @@ bash /path/to/CryoZeta/large_inference_demo.sh \
 
 With a budget of 600, the 9b0l example runs as two stages: protein + 3 DNA
 strands (558 residues) first, then the RNA strand (247 residues).
-
-The previous `--use_opm_tilelang` argument has been removed. The current
-Triton OPM path fuses LayerNorm with the input projections and uses bounded
-workspace for contraction and output projection. It accumulates in FP32 and
-keeps the BF16 stage boundaries. The option and its eligibility are described
-in the [inference kernel guide](docs/inference-kernels.md#backend-options).
 
 ### Prepare Input JSON
 
@@ -368,8 +317,6 @@ Expected directory contents:
 - **RNA:** `precomputed_msa_dir` should contain `rnacentral.a3m`.
 
 ### Running Inference
-
-Estimated time: ~ 30 minutes
 
 Edit the parameters at the top of `inference_demo.sh` (input path, GPU id, etc.),
 then run:
@@ -497,6 +444,8 @@ pixi run -e dev prek run
 ```
 
 </details>
+
+See the [release guide](docs/release.md) for the maintainer workflow.
 
 ## Acknowledgements
 

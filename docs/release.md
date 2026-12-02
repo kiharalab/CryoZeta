@@ -1,0 +1,73 @@
+# Release CryoZeta
+
+## Prepare the release revision
+
+1. Use `pyproject.toml` as the version source. Match the README badge and News, the Apptainer version label, and the filenames in the [Apptainer guide](apptainer.md). Regenerate `pixi.lock` with `pixi lock` if the package metadata or dependencies change. Checkpoint filenames have their own version.
+2. Open a release preparation PR and merge it into `main`. GitHub requires a PR for changes to `main`. From a clean `main` checkout, fetch the remote and verify that `HEAD` matches `origin/main`. Record that commit and use it on every build host.
+3. Run `pixi lock --check`. On each supported runtime, substitute `default`, `cu12`, or `cu13-arm64` for `ENV` below. Include focused tests for any additional code that changed.
+
+```bash
+pixi install --locked -e ENV
+pixi run --locked -e ENV python -m pytest -q \
+    tests/test_pixi_env_selection.py tests/test_inference_kernel_options.py
+```
+
+## Build and verify the images
+
+Build all three variants using the commands in the [Apptainer guide](apptainer.md). Build x86-64 images on an x86-64 host and the ARM64 image on an ARM64 host. Record the TEASER++ revision used by each image alongside the CryoZeta commit and Pixi environment.
+
+For each image, inspect the version and environment labels with `apptainer inspect --labels`. On a compatible GPU, use the release assets and run both launchers with fresh output directories. For example, from a writable directory with an absolute `image` and `assets` path set:
+
+```bash
+apptainer run --nv --bind "$assets:/assets:ro" "$image" standard \
+    --output-dir "$PWD/smoke/standard"
+apptainer run --nv --bind "$assets:/assets:ro" "$image" large \
+    --example 9nb5 --output-dir "$PWD/smoke/large"
+```
+
+Confirm the standard run produced nonempty prediction CIFs and fitted scores, and the staged run produced a nonempty merged CIF. Check the logs for application failures. Put the verified images in a dedicated artifact directory and create and verify their checksums there:
+
+```bash
+for image in ./*.sif; do
+    name=${image#./}
+    sha256sum "$name" > "$name.sha256"
+    sha256sum --check "$name.sha256" || exit 1
+done
+```
+
+## Publish
+
+1. Draft release notes with the source commit, supported CUDA environments, checkpoint filenames, migration instructions, and measured inference capacity. Report one successful example per GPU, with actual tokens and the measured timing interval. Identify runs with cached detection and whether MSA preparation is included.
+
+2. Create and push an annotated tag from the verified `main` revision. Substitute the version from `pyproject.toml` for `VERSION`.
+
+   ```bash
+   tag=vVERSION
+   git tag -a "$tag" -m "$tag"
+   git push origin "refs/tags/$tag"
+   gh release create "$tag" --verify-tag --draft --title "CryoZeta $tag" \
+       --notes-file /path/to/release-notes.md
+   ```
+
+3. Upload the verified images and checksums to the `apptainer/` directory of `KiharaLab/CryoZeta`. With `hf` authenticated, run the following from an environment that provides the CLI. The local artifact directory should contain the images and their checksum files.
+
+   ```bash
+   hf upload KiharaLab/CryoZeta /path/to/artifacts apptainer \
+       --repo-type model --include "CryoZeta-$tag-*.sif" \
+       --include "CryoZeta-$tag-*.sif.sha256" \
+       --commit-message "Add CryoZeta $tag Apptainer images"
+   ```
+
+4. Update the [Hugging Face model card](https://huggingface.co/KiharaLab/CryoZeta) with the release and guide links. Update its `apptainer/README.md` with the current image downloads, checksum instructions, and launcher commands. Keep previous images and their launch instructions available.
+
+5. Add the Hugging Face image and checksum links to the GitHub release and publish the draft. Verify the public links and record the Hugging Face revision in the release notes. Issue a new patch release for any correction to a published image or tag.
+
+## Automate the Hugging Face upload
+
+A manually dispatched release job can run step 3 after the GPU smoke tests pass. Run it on the build host or a runner with the verified artifact directory mounted. This lets the several-gigabyte images go directly to Hugging Face. Keep the files at the same path until the upload succeeds. If interrupted, rerun the same `hf upload` folder command to resume.
+
+1. Create a fine-grained token in [Hugging Face settings](https://huggingface.co/settings/tokens) with write access to `KiharaLab/CryoZeta`.
+2. In GitHub, open **Settings → Environments**, create a `release` environment, and add `HF_TOKEN` as an environment secret. Set `environment: release` on the upload job and expose the secret only to the upload step as `HF_TOKEN: ${{ secrets.HF_TOKEN }}`.
+3. Pass the release tag and artifact directory to the job. Check the image labels and run `sha256sum --check` on each checksum before uploading. Use the locked `hf` CLI via `pixi run --locked hf upload` on the runner.
+
+Upload new versioned filenames and update `apptainer/README.md` to link to them. Leave `apptainer/CryoZeta.sif` available for users of the legacy launchers. Automating the builds as well requires x86-64 and ARM64 build hosts and access to compatible GPUs for verification.

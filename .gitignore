@@ -17,6 +17,8 @@ lock
 build/
 develop-eggs/
 dist/
+*.sif
+*.sif.sha256
 downloads/
 eggs/
 .eggs/
