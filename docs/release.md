@@ -53,12 +53,12 @@ done
        --notes-file /path/to/release-notes.md
    ```
 
-3. Upload the verified images and checksums to the `apptainer/` directory of `KiharaLab/CryoZeta`. With `hf` authenticated, run the following from an environment that provides the CLI. The local artifact directory should contain the images and their checksum files.
+3. Upload the verified images, checksums, and the [Herdr 0.9.1 license](https://github.com/herdrdev/herdr/blob/v0.9.1/LICENSE) to the `apptainer/` directory of `KiharaLab/CryoZeta`. Save the license in the local artifact directory as `Herdr-0.9.1-LICENSE.txt`. With `hf` authenticated, run the following from an environment that provides the CLI.
 
    ```bash
    hf upload KiharaLab/CryoZeta /path/to/artifacts apptainer \
        --repo-type model --include "CryoZeta-$tag-*.sif" \
-       --include "CryoZeta-$tag-*.sif.sha256" \
+       --include "CryoZeta-$tag-*.sif.sha256" --include "Herdr-0.9.1-LICENSE.txt" \
        --commit-message "Add CryoZeta $tag Apptainer images"
    ```
 
