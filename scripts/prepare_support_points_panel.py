@@ -92,7 +92,7 @@ def main():
     map_path = entry / f"{emdb}.map.gz"
     fetch(f"https://files.rcsb.org/download/{pdb}-assembly1.cif.gz", cif)
     fetch(
-        f"https://ftp.ebi.ac.uk/pub/databases/emdb/structures/EMD-{emdb}/map/emd_{emdb}.map.gz",
+        f"https://files.wwpdb.org/pub/emdb/structures/EMD-{emdb}/map/emd_{emdb}.map.gz",
         map_path,
     )
 
