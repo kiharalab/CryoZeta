@@ -65,12 +65,19 @@ def test_runner_allocates_diffusion_on_cpu(monkeypatch, confidence):
 
 
 @pytest.mark.parametrize(
-    "option", [None, "use_triton_pair_bias", "use_triton_triangle_pair_bias"]
+    "arg_str,expected_triangle,expected_single",
+    [
+        (" ", False, True),
+        ("--infer_setting.use_triton_pair_bias false", False, False),
+        ("--infer_setting.use_triton_triangle_pair_bias true", True, True),
+    ],
 )
-def test_triangle_streaming_is_independent_of_single_attention_bias(option):
+def test_triangle_streaming_is_independent_of_single_attention_bias(
+    arg_str, expected_triangle, expected_single
+):
     configs = parse_configs(
         {**base_configs, "data": data_configs},
-        arg_str=f"--infer_setting.{option} true" if option else " ",
+        arg_str=arg_str,
         fill_required_with_null=True,
     )
     with torch.device("meta"):
@@ -78,13 +85,8 @@ def test_triangle_streaming_is_independent_of_single_attention_bias(option):
     triangle = [m for m in model.modules() if isinstance(m, TriangleAttention)]
     single = [m for m in model.modules() if isinstance(m, AttentionPairBias)]
     assert triangle and single
-    assert all(
-        m.use_triton_pair_bias == (option == "use_triton_triangle_pair_bias")
-        for m in triangle
-    )
-    assert all(
-        m.use_triton_pair_bias == (option == "use_triton_pair_bias") for m in single
-    )
+    assert all(m.use_triton_pair_bias is expected_triangle for m in triangle)
+    assert all(m.use_triton_pair_bias is expected_single for m in single)
 
 
 @pytest.mark.parametrize("tiled", [False, True])
@@ -99,7 +101,7 @@ def test_opm_tiling_requires_opt_in(tiled):
     modules = [m for m in model.modules() if isinstance(m, OuterProductMean)]
     assert modules
     assert all(m.use_tiled_projection is tiled for m in modules)
-    assert all(not m.use_triton_projection for m in modules)
+    assert all(m.use_triton_projection for m in modules)
 
 
 @pytest.mark.parametrize("cycles", [1, 4])

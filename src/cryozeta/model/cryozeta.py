@@ -158,31 +158,31 @@ class CryoZeta(nn.Module):
                     module.inference_chunk_budget_bytes = chunk_budget_mib * 1024**2
 
         use_triton_opm = getattr(
-            configs.infer_setting, "use_triton_opm_projection", False
+            configs.infer_setting, "use_triton_opm_projection", True
         )
         use_tiled_opm = getattr(
             configs.infer_setting, "use_tiled_opm_projection", False
         )
-        if use_triton_opm or use_tiled_opm:
-            for module in self.modules():
-                if isinstance(module, OuterProductMean):
-                    module.use_triton_projection = use_triton_opm
-                    module.use_tiled_projection = use_tiled_opm
-
-        if getattr(configs.infer_setting, "use_triton_pair_bias", False):
-            for module in self.modules():
-                if isinstance(module, AttentionPairBias):
-                    module.use_triton_pair_bias = True
-
-        if getattr(configs.infer_setting, "use_triton_triangle_pair_bias", False):
-            for module in self.modules():
-                if isinstance(module, TriangleAttention):
-                    module.use_triton_pair_bias = True
-
-        if getattr(configs.infer_setting, "use_triton_point_residue", False):
-            for module in self.empairformer_stack.modules():
-                if isinstance(module, InterMultiplicativeUpdate):
-                    module.use_triton_output = True
+        use_triton_pair_bias = getattr(
+            configs.infer_setting, "use_triton_pair_bias", True
+        )
+        use_triton_triangle_pair_bias = getattr(
+            configs.infer_setting, "use_triton_triangle_pair_bias", False
+        )
+        use_triton_point_residue = getattr(
+            configs.infer_setting, "use_triton_point_residue", True
+        )
+        for module in self.modules():
+            if isinstance(module, OuterProductMean):
+                module.use_triton_projection = use_triton_opm
+                module.use_tiled_projection = use_tiled_opm
+            elif isinstance(module, AttentionPairBias):
+                module.use_triton_pair_bias = use_triton_pair_bias
+            elif isinstance(module, TriangleAttention):
+                module.use_triton_pair_bias = use_triton_triangle_pair_bias
+        for module in self.empairformer_stack.modules():
+            if isinstance(module, InterMultiplicativeUpdate):
+                module.use_triton_output = use_triton_point_residue
 
         if getattr(configs.infer_setting, "use_triton_msa_weighted_averaging", False):
             for module in self.msa_module.modules():

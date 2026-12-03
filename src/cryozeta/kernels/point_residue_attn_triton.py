@@ -253,6 +253,7 @@ if triton is not None:
         HAS_MASK: tl.constexpr,
         ROUND_SCORE_BF16: tl.constexpr,
         PRECISION: tl.constexpr,
+        ALIGNED_BIAS: tl.constexpr = True,
     ):
         # Grid: (R_cur, cdiv(L, BM), H) so all R_cur rows share the same
         # pair_bias[h, q_tile, :] stripe concurrently in L2 cache.
@@ -273,7 +274,7 @@ if triton is not None:
             other=0.0,
         )
 
-        l_pad_aligned = tl.multiple_of(L_pad, 16)
+        l_pad_aligned = tl.multiple_of(L_pad, 16) if ALIGNED_BIAS else L_pad
         bias_base = BIAS_ptr + h * tl.cast(L, tl.int64) * tl.cast(
             l_pad_aligned, tl.int64
         )
@@ -902,3 +903,99 @@ def try_triangle_attention_fused(
     if not module.starting:
         out = out.transpose(-2, -3)
     return out.unsqueeze(0) if had_batch else out
+
+
+def try_pair_bias_flash_attention(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    bias: torch.Tensor,
+) -> torch.Tensor | None:
+    """Streaming Triton pair-biased FlashAttention for arbitrary head dim ``D <= 64``.
+
+    Consumes pre-scaled ``q, k, v`` of shape ``[..., H, L, D]`` and contiguous
+    ``bias`` of shape ``[..., H, L, L]`` in BF16 without materializing ``[H, L, L]``
+    attention logits or probabilities, returning ``[..., L, H, D]``.
+    """
+    if (
+        triton is None
+        or not q.is_cuda
+        or torch.is_grad_enabled()
+        or torch.compiler.is_compiling()
+        or q.dtype != torch.bfloat16
+        or k.dtype != q.dtype
+        or v.dtype != q.dtype
+        or bias.dtype != q.dtype
+        or q.ndim not in (3, 4)
+        or k.shape != q.shape
+        or v.shape != q.shape
+        or bias.ndim != q.ndim
+        or not bias.is_contiguous()
+        or any(t.device != q.device for t in (k, v, bias))
+        or torch.cuda.get_device_capability(q.device)[0] < 8
+    ):
+        return None
+    *batch_dims, h_heads, length, d_head = q.shape
+    if (
+        length == 0
+        or h_heads == 0
+        or not (1 <= d_head <= 64)
+        or bias.shape != (*batch_dims, h_heads, length, length)
+    ):
+        return None
+
+    bd = max(16, triton.next_power_of_2(d_head))
+    props = torch.cuda.get_device_properties(q.device)
+    shared_block = max(
+        getattr(props, "shared_memory_per_block_optin", 0),
+        props.shared_memory_per_block,
+    )
+    attn_bm = 64 if shared_block >= 49152 else 32
+    attn_bn = 64 if shared_block >= 49152 else 32
+    attn_warps = 4
+    attn_stages = 3 if shared_block >= 65536 else 2
+    aligned_bias = (length % 16) == 0
+
+    q_c = q.contiguous()
+    k_c = k.contiguous()
+    v_c = v.contiguous()
+    out = torch.empty(
+        (*batch_dims, length, h_heads, d_head), device=q.device, dtype=q.dtype
+    )
+
+    if q.ndim == 3:
+        batches = [(q_c, k_c, v_c, bias, out)]
+    else:
+        batches = [
+            (q_c[b], k_c[b], v_c[b], bias[b], out[b]) for b in range(batch_dims[0])
+        ]
+
+    grid = (1, triton.cdiv(length, attn_bm), h_heads)
+    with torch.cuda.device(q.device):
+        for qb, kb, vb, bb, ob in batches:
+            _pair_bias_flash_attn_kernel[grid](
+                qb,
+                kb,
+                vb,
+                bb,
+                qb,
+                ob,
+                0,
+                length,
+                length,
+                0,
+                0,
+                0.0,
+                H=h_heads,
+                D=d_head,
+                BD=bd,
+                BM=attn_bm,
+                BN=attn_bn,
+                HAS_MASK=False,
+                ROUND_SCORE_BF16=False,
+                PRECISION="ieee",
+                ALIGNED_BIAS=aligned_bias,
+                num_warps=attn_warps,
+                num_stages=attn_stages,
+            )
+    return out

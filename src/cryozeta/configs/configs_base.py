@@ -65,13 +65,13 @@ model_configs = {
         "cache_diffusion_atom_conditioning": True,
         "use_confidence_head": False,
         "triangle_attention_backend": "triton",
-        # Approximate BF16 Triton paths are individually opt-in.
+        # Triton BF16 inference paths enabled by default on SM80+ CUDA.
         "use_triton_trimul": True,
-        "use_triton_opm_projection": False,
+        "use_triton_opm_projection": True,
         "use_tiled_opm_projection": False,
-        "use_triton_pair_bias": False,
+        "use_triton_pair_bias": True,
         "use_triton_triangle_pair_bias": False,
-        "use_triton_point_residue": False,
+        "use_triton_point_residue": True,
         "use_triton_msa_weighted_averaging": False,
         "use_triton_pair_recycling": False,
         "use_fpf_trimul": False,
