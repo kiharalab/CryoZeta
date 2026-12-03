@@ -43,7 +43,6 @@ from cryozeta.openfold_local.model.triangular_multiplicative_update import (
 )
 from cryozeta.openfold_local.utils.checkpointing import checkpoint_blocks
 from cryozeta.openfold_local.utils.precision_utils import is_fp16_enabled
-from cryozeta.openfold_local.utils.tensor_utils import add
 
 
 class PairformerBlock(nn.Module):
@@ -1008,27 +1007,21 @@ class EMPairformerBlock(nn.Module):
         pz = self.inter_update_incomming(
             z, p, mask=pair_mask, residual=pz, inplace_safe=inplace_safe
         )
-        pz = add(
+        pz = self.residue_row_attn.add_residual(
             pz,
-            self.residue_row_attn(
-                pz,
-                z,
-                chunk_size=_attn_chunk_size,
-                use_memory_efficient_kernel=False,
-                use_lma=use_lma,
-            ),
-            inplace=inplace_safe,
+            z,
+            chunk_size=_attn_chunk_size,
+            use_memory_efficient_kernel=False,
+            use_lma=use_lma,
+            inplace_safe=inplace_safe,
         )
 
-        pz = add(
+        pz = self.point_column_attn.add_residual(
             pz,
-            self.point_column_attn(
-                pz,
-                p,
-                chunk_size=_attn_chunk_size,
-                use_lma=use_lma,
-            ),
-            inplace=inplace_safe,
+            p,
+            chunk_size=_attn_chunk_size,
+            use_lma=use_lma,
+            inplace_safe=inplace_safe,
         )
         pz = self.point_resi_transition.add_residual(
             pz, chunk_size=chunk_size, inplace_safe=inplace_safe

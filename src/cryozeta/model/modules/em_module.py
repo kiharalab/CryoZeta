@@ -227,6 +227,97 @@ class ResidueRowAttentionWithPairBias(MSAAttention):
                 A very large number
         """
         super().__init__(c_pz, c_hidden, no_heads, pair_bias=True, c_z=c_z, inf=inf)
+        self.use_triton = True
+
+    def forward(
+        self,
+        m: torch.Tensor,
+        z: torch.Tensor | None = None,
+        mask: torch.Tensor | None = None,
+        chunk_size: int | None = None,
+        use_memory_efficient_kernel: bool = False,
+        use_deepspeed_evo_attention: bool = False,
+        use_lma: bool = False,
+        use_flash: bool = False,
+        inplace_safe: bool = False,
+        _chunk_logits: int | None = None,
+        _checkpoint_chunks: bool | None = None,
+    ) -> torch.Tensor:
+        if (
+            self.use_triton
+            and not self.training
+            and not use_lma
+            and not use_flash
+            and _chunk_logits is None
+            and not torch.is_grad_enabled()
+            and not torch.compiler.is_compiling()
+            and m.is_cuda
+            and z is not None
+        ):
+            from cryozeta.kernels.point_residue_attn_triton import (
+                try_pair_biased_msa_attention,
+            )
+
+            fused = try_pair_biased_msa_attention(
+                self, m, z, mask=mask, residual=None, inplace_safe=False
+            )
+            if fused is not None:
+                return fused
+        return super().forward(
+            m,
+            z=z,
+            mask=mask,
+            chunk_size=chunk_size,
+            use_memory_efficient_kernel=use_memory_efficient_kernel,
+            use_deepspeed_evo_attention=use_deepspeed_evo_attention,
+            use_lma=use_lma,
+            use_flash=use_flash,
+            inplace_safe=inplace_safe,
+            _chunk_logits=_chunk_logits,
+            _checkpoint_chunks=_checkpoint_chunks,
+        )
+
+    def add_residual(
+        self,
+        pz: torch.Tensor,
+        z: torch.Tensor,
+        mask: torch.Tensor | None = None,
+        *,
+        chunk_size: int | None = None,
+        use_memory_efficient_kernel: bool = False,
+        use_lma: bool = False,
+        inplace_safe: bool = False,
+    ) -> torch.Tensor:
+        if (
+            self.use_triton
+            and inplace_safe
+            and not self.training
+            and not use_lma
+            and not torch.is_grad_enabled()
+            and not torch.compiler.is_compiling()
+            and pz.is_cuda
+        ):
+            from cryozeta.kernels.point_residue_attn_triton import (
+                try_pair_biased_msa_attention,
+            )
+
+            fused = try_pair_biased_msa_attention(
+                self, pz, z, mask=mask, residual=pz, inplace_safe=True
+            )
+            if fused is not None:
+                return fused
+        return add(
+            pz,
+            self(
+                pz,
+                z,
+                mask=mask,
+                chunk_size=chunk_size,
+                use_memory_efficient_kernel=use_memory_efficient_kernel,
+                use_lma=use_lma,
+            ),
+            inplace=inplace_safe,
+        )
 
 
 ##Modified by Yuanyuan
@@ -255,6 +346,7 @@ class PointColumnAttentionWithPairBias(nn.Module):
         self.c_hidden = c_hidden
         self.no_heads = no_heads
         self.inf = inf
+        self.use_triton = True
         self.column_att = MSAAttention(
             c_in=c_pz,
             c_hidden=c_hidden,
@@ -287,6 +379,27 @@ class PointColumnAttentionWithPairBias(nn.Module):
                 batch dimensions. A low value decreases memory overhead at the
                 cost of slower execution. Chunking is not performed by default.
         """
+        if (
+            self.use_triton
+            and not self.training
+            and not use_lma
+            and not use_flash
+            and not torch.is_grad_enabled()
+            and not torch.compiler.is_compiling()
+            and pz.is_cuda
+        ):
+            from cryozeta.kernels.point_residue_attn_triton import (
+                try_pair_biased_msa_attention,
+            )
+
+            m_t = pz.transpose(-2, -3)
+            mask_t = None if mask is None else mask.transpose(-1, -2)
+            fused = try_pair_biased_msa_attention(
+                self.column_att, m_t, p, mask=mask_t, residual=None, inplace_safe=False
+            )
+            if fused is not None:
+                return fused.transpose(-2, -3)
+
         # [*, N_res, N_point, C_pz]
         pz = pz.transpose(-2, -3)
         if mask is not None:
@@ -306,6 +419,42 @@ class PointColumnAttentionWithPairBias(nn.Module):
         if mask is not None:
             mask = mask.transpose(-1, -2)
         return pz
+
+    def add_residual(
+        self,
+        pz: torch.Tensor,
+        p: torch.Tensor,
+        mask: torch.Tensor | None = None,
+        *,
+        chunk_size: int | None = None,
+        use_lma: bool = False,
+        inplace_safe: bool = False,
+    ) -> torch.Tensor:
+        if (
+            self.use_triton
+            and inplace_safe
+            and not self.training
+            and not use_lma
+            and not torch.is_grad_enabled()
+            and not torch.compiler.is_compiling()
+            and pz.is_cuda
+        ):
+            from cryozeta.kernels.point_residue_attn_triton import (
+                try_pair_biased_msa_attention,
+            )
+
+            m_t = pz.transpose(-2, -3)
+            mask_t = None if mask is None else mask.transpose(-1, -2)
+            fused = try_pair_biased_msa_attention(
+                self.column_att, m_t, p, mask=mask_t, residual=m_t, inplace_safe=True
+            )
+            if fused is not None:
+                return pz
+        return add(
+            pz,
+            self(pz, p, mask=mask, chunk_size=chunk_size, use_lma=use_lma),
+            inplace=inplace_safe,
+        )
 
 
 class InterMultiplicativeUpdate(nn.Module):
