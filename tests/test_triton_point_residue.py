@@ -47,38 +47,31 @@ def test_empairformer_runs_both_fused_updates_in_order(monkeypatch, mask_dtype):
     mask = (torch.rand(67, 67, device="cuda") > 0.2).to(mask_dtype)
     updates = (block.inter_update_outgoing, block.inter_update_incomming)
     launches = []
-    reductions = []
-    fused = kernels.add_point_residue_update
-    reduce = kernels.reduce_gated_pair
+    orig = kernels.try_inter_multiplicative_update
 
-    def reduce_pair(values, gates, *, outgoing):
-        reductions.append(outgoing)
-        equation = "ijk->ik" if outgoing else "ijk->jk"
-        expected = torch.einsum(equation, [values * gates])
-        result = reduce(values, gates, outgoing=outgoing)
-        torch.testing.assert_close(result, expected, rtol=0.008, atol=0.002)
-        return result
+    def spy(module, *args, **kwargs):
+        launches.append((module.linear_z, module._outcomming))
+        return orig(module, *args, **kwargs)
 
-    monkeypatch.setattr(kernels, "reduce_gated_pair", reduce_pair)
-
-    def update(left, right, norm, linear, residual):
-        launches.append(linear)
-        return fused(left, right, norm, linear, residual)
-
-    monkeypatch.setattr(kernels, "add_point_residue_update", update)
+    monkeypatch.setattr(kernels, "try_inter_multiplicative_update", spy)
 
     with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
         for module in updates:
             module.linear_z.weight.normal_(std=0.03)
             module.layer_norm_out.bias.normal_(std=0.1)
+            module.use_triton_output = False
         _, _, expected, _ = block(None, z, pz.clone(), p, mask, inplace_safe=True)
         for module in updates:
             module.use_triton_output = True
         actual_input = pz.clone()
         _, _, actual, _ = block(None, z, actual_input, p, mask, inplace_safe=True)
         assert actual.data_ptr() == actual_input.data_ptr()
-        assert launches == [module.linear_z for module in updates]
-        assert reductions == [True, True, False, False]
+        assert launches == [
+            (block.inter_update_outgoing.linear_z, True),
+            (block.inter_update_incomming.linear_z, False),
+        ]
+        delta = actual.float() - expected.float()
+        assert (delta.norm() / expected.float().norm()).item() < 0.001
         torch.testing.assert_close(actual, expected, rtol=0.02, atol=0.016)
 
 

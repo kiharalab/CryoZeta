@@ -300,7 +300,7 @@ class InterMultiplicativeUpdate(nn.Module):
         self.c_hidden = c_hidden
         self.c_pz = c_pz
         self._outcomming = _outcomming
-        self.use_triton_output = False
+        self.use_triton_output = True
 
         # define initial projection linear layers
         self.linear_l_p = Linear(
@@ -346,47 +346,26 @@ class InterMultiplicativeUpdate(nn.Module):
         Returns:
             [*, N_point, N_res, C_pz] update or updated residual.
         """
-        fuse_output = (
+        if (
             self.use_triton_output
-            and residual is not None
-            and inplace_safe
             and not self.training
             and not torch.is_grad_enabled()
             and not torch.compiler.is_compiling()
-            and residual.is_cuda
-            and residual.dtype in (torch.bfloat16, torch.float32)
-            and residual.is_contiguous()
-            and self.c_hidden == 128
-            and self.c_pz == 256
-            and residual.numel() >= 2**20
-        )
+            and z.is_cuda
+        ):
+            from cryozeta.kernels.point_residue_triton import (
+                try_inter_multiplicative_update,
+            )
+
+            fused = try_inter_multiplicative_update(
+                self, z, p, mask=mask, residual=residual, inplace_safe=inplace_safe
+            )
+            if fused is not None:
+                return fused
+
         if mask is None:
             mask = z.new_ones(z.shape[:-1])
         mask = mask.unsqueeze(-1)
-
-        if (
-            fuse_output
-            and p.device == z.device == residual.device
-            and p.ndim == z.ndim == 3
-            and p.shape[0] == p.shape[1]
-            and z.shape[0] == z.shape[1]
-            and residual.shape == (p.shape[0], z.shape[0], self.c_pz)
-        ):
-            from cryozeta.kernels.pair_projection_triton import supports_bf16_fusion
-            from cryozeta.kernels.point_residue_triton import add_point_residue_update
-
-            if supports_bf16_fusion(residual, self.layer_norm_out, self.linear_z):
-                z_l = self._project_and_reduce(
-                    p, self.layer_norm_in_l, self.linear_l_p, self.linear_l_g
-                )
-                if z_l is not None:
-                    z_r = self._project_and_reduce(
-                        z, self.layer_norm_in_r, self.linear_r_p, self.linear_r_g, mask
-                    )
-                    if z_r is not None:
-                        return add_point_residue_update(
-                            z_l, z_r, self.layer_norm_out, self.linear_z, residual
-                        )
 
         x_l = self.linear_l_p(self.layer_norm_in_l(p))
         x_r = mask * self.linear_r_p(self.layer_norm_in_r(z))
@@ -399,27 +378,6 @@ class InterMultiplicativeUpdate(nn.Module):
         out = torch.einsum("...ik,...jk->...ijk", z_l, z_r)
         out = self.linear_z(self.layer_norm_out(out))
         return out if residual is None else add(residual, out, inplace=inplace_safe)
-
-    def _project_and_reduce(self, pair, norm, value, gate, mask=None):
-        from cryozeta.kernels.point_residue_triton import reduce_gated_pair
-
-        projected = value(norm(pair))
-        if mask is not None:
-            projected = mask * projected
-        gated = self.sigmoid(gate(projected))
-        if (
-            projected.shape != (pair.shape[0], pair.shape[0], 128)
-            or not all(
-                t.is_contiguous() and t.dtype in (torch.bfloat16, torch.float32)
-                for t in (projected, gated)
-            )
-            or (
-                not torch.is_autocast_enabled("cuda")
-                and (projected.dtype != torch.bfloat16 or gated.dtype != torch.bfloat16)
-            )
-        ):
-            return None
-        return reduce_gated_pair(projected, gated, outgoing=self._outcomming)
 
 
 class InterMultiplicativeUpdateOutcomming(InterMultiplicativeUpdate):
