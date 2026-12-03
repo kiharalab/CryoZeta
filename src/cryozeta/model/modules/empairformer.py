@@ -373,10 +373,10 @@ class MSAPairWeightedAveraging(nn.Module):
             and z.shape == (m.shape[1], m.shape[1], self.c_z)
             and z.numel() >= 2**20
         ):
-            from cryozeta.kernels.triton_msa_weighted_averaging import (
+            from cryozeta.kernels.msa_weighted_averaging_triton import (
                 msa_pair_weighted_averaging,
             )
-            from cryozeta.kernels.triton_pair_projection import supports_bf16_fusion
+            from cryozeta.kernels.pair_projection_triton import supports_bf16_fusion
 
             projections = (
                 self.linear_no_bias_mv,

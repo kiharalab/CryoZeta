@@ -11,7 +11,7 @@ from cryozeta.openfold_local.model.triangular_multiplicative_update import (
 
 @pytest.mark.parametrize("fail_slab", [0, 1, None])
 def test_streamed_trimul_marks_version_at_first_write(monkeypatch, fail_slab):
-    kernels = pytest.importorskip("cryozeta.kernels.triton_trimul")
+    kernels = pytest.importorskip("cryozeta.kernels.trimul_triton")
     module = TriangleMultiplicationOutgoing(128, 128).eval()
     z = torch.zeros(129, 129, 128, dtype=torch.bfloat16)
     version = z._version
@@ -114,3 +114,32 @@ def test_streamed_bf16_trimul(layer, masked, monkeypatch):
         assert module(z, mask, inplace_safe=True, _add_with_inplace=True) is z
         assert z._version == version + 1
         check(z, expected)
+
+
+@pytest.mark.parametrize(
+    "layer", [TriangleMultiplicationOutgoing, TriangleMultiplicationIncoming]
+)
+@torch.no_grad()
+def test_tiled_trimul_dispatches_on_sm80_or_newer(layer, monkeypatch):
+    if not torch.cuda.is_available() or torch.cuda.get_device_capability()[0] < 8:
+        pytest.skip("Requires an NVIDIA GPU with BF16 Tensor Cores (SM80+)")
+    pytest.importorskip("triton")
+    module = layer(128, 128).eval().cuda()
+    generator = torch.Generator(device="cuda").manual_seed(23)
+    module.linear_z.weight.normal_(std=128**-0.5, generator=generator)
+    z = torch.randn(
+        129, 129, 128, dtype=torch.bfloat16, device="cuda", generator=generator
+    )
+    mask = torch.rand(129, 129, device="cuda", generator=generator) > 0.25
+
+    def unexpected_fallback(*args, **kwargs):
+        pytest.fail("Tiled triangle multiplication fell back on an SM80+ device")
+
+    with torch.autocast("cuda", dtype=torch.bfloat16):
+        expected = z + _reference(module, z, mask)
+        module.use_biokernels_trimul = True
+        monkeypatch.setattr(module, "_inference_forward", unexpected_fallback)
+        result = module(z, mask, inplace_safe=True, _add_with_inplace=True)
+    delta = result.float() - expected.float()
+    assert delta.norm() / expected.float().norm() < 0.003
+    assert delta.abs().max() <= 0.0625

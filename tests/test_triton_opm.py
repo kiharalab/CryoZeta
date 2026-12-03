@@ -61,14 +61,14 @@ def test_triton_opm_partial_write_updates_version(monkeypatch):
     if not _sm80_or_newer():
         pytest.skip("Triton OPM requires CUDA SM80 or newer")
     pytest.importorskip("triton")
-    from cryozeta.kernels import triton_opm
+    from cryozeta.kernels import opm_triton
 
     a = torch.ones(3, 17, 16, device="cuda", dtype=torch.bfloat16)
     weight = a.new_ones((16, 16 * 16))
     norm = a.new_tensor(1)
     residual = a.new_zeros((3, 3, 16))
     version = residual._version
-    projection = triton_opm._opm_project
+    projection = opm_triton._opm_project
 
     class FailSecondWrite:
         def __getitem__(self, grid):
@@ -79,7 +79,7 @@ def test_triton_opm_partial_write_updates_version(monkeypatch):
 
             return launch
 
-    monkeypatch.setattr(triton_opm, "_opm_project", FailSecondWrite())
+    monkeypatch.setattr(opm_triton, "_opm_project", FailSecondWrite())
     with use_triton_opm(), pytest.raises(RuntimeError, match="second OPM tile failed"):
         opm_chunked(a, a, weight, None, norm, chunk_size=1, residual=residual)
     assert residual._version == version + 1

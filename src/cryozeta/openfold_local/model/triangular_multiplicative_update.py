@@ -409,7 +409,7 @@ class TriangleMultiplicativeUpdate(BaseTriangleMultiplicativeUpdate):
             [*, N_res, N_res, C_z] output tensor
         """
         if getattr(self, "use_fpf_trimul", False) and not self.training:
-            from cryozeta.kernels.flashpairformer import try_trimul
+            from cryozeta.third_party.fpf import try_trimul
 
             result = try_trimul(
                 self, z, mask, residual=inplace_safe and _add_with_inplace
@@ -422,7 +422,7 @@ class TriangleMultiplicativeUpdate(BaseTriangleMultiplicativeUpdate):
             and not self.training
             and z.is_cuda
         ):
-            from cryozeta.kernels.triton_trimul import try_trimul
+            from cryozeta.kernels.trimul_triton import try_trimul
 
             result = try_trimul(
                 self,
@@ -440,11 +440,11 @@ class TriangleMultiplicativeUpdate(BaseTriangleMultiplicativeUpdate):
             and z.is_cuda
         ):
             try:
-                from cryozeta.kernels.biokernels_trimul import try_trimul
+                from cryozeta.kernels.trimul_triton import try_tiled_trimul
             except (ImportError, OSError):
                 pass
             else:
-                result = try_trimul(
+                result = try_tiled_trimul(
                     self,
                     z,
                     mask,

@@ -203,7 +203,7 @@ class AttentionPairBias(nn.Module):
         ):
             return None
         try:
-            from cryozeta.kernels.triton_triangle import try_triangle
+            from cryozeta.kernels.triattn_triton import try_triangle
         except (ImportError, OSError):
             return None
         q, k, v = self.attention._prep_qkv(a, a)
@@ -223,7 +223,7 @@ class AttentionPairBias(nn.Module):
     def project_pair_bias(self, z: torch.Tensor) -> torch.Tensor:
         if self._uses_triton(z):
             try:
-                from cryozeta.kernels.triton_pair_bias import try_project_pair_bias
+                from cryozeta.kernels.pair_bias_triton import try_project_pair_bias
             except (ImportError, OSError):
                 pass
             else:

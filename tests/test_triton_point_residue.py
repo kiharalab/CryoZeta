@@ -11,7 +11,7 @@ from cryozeta.model.modules.empairformer import EMPairformerBlock
 def test_empairformer_runs_both_fused_updates_in_order(monkeypatch, mask_dtype):
     if torch.cuda.get_device_capability()[0] < 8:
         pytest.skip("requires CUDA BF16 tensor cores")
-    from cryozeta.kernels import triton_point_residue as kernels
+    from cryozeta.kernels import point_residue_triton as kernels
 
     torch.manual_seed(21)
     block = EMPairformerBlock(0, 128, 256, 128, 4, 8, 8, 128, 8, 4, 4, 2, 0, 1e9, 1e-5)

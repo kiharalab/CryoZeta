@@ -1,13 +1,13 @@
 import pytest
 import torch
 
-from cryozeta.kernels import flashpairformer
 from cryozeta.model.modules.confidence import ConfidenceHead
 from cryozeta.openfold_local.model.triangular_attention import TriangleAttention
 from cryozeta.openfold_local.model.triangular_multiplicative_update import (
     TriangleMultiplicationIncoming,
     TriangleMultiplicationOutgoing,
 )
+from cryozeta.third_party import fpf
 
 
 @pytest.mark.parametrize("backend", ["triton", "fpf_k2b"])
@@ -35,7 +35,7 @@ def test_k2b_dispatches_with_raw_mask_and_scales_pytorch_fallback(monkeypatch, d
         assert torch.equal(q, unscaled_q)
         return None if decline else v
 
-    monkeypatch.setattr(flashpairformer, "try_k2b", k2b)
+    monkeypatch.setattr(fpf, "try_k2b", k2b)
     with torch.no_grad():
         layer.mha.linear_o.weight.normal_()
         normalized = layer.layer_norm(x)
@@ -63,7 +63,7 @@ def test_fpf_trimul_receives_residual_mode(monkeypatch):
         assert m is module and x is z and keep is mask and residual
         return x + 1
 
-    monkeypatch.setattr(flashpairformer, "try_trimul", trimul)
+    monkeypatch.setattr(fpf, "try_trimul", trimul)
     module.use_fpf_trimul = True
     actual = module(
         z,

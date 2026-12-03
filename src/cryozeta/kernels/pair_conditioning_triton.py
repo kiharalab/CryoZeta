@@ -2,7 +2,7 @@
 
 import torch
 
-from cryozeta.kernels.triton_relpos import tl, triton
+from cryozeta.kernels.relpos_triton import tl, triton
 
 if triton is not None:
 

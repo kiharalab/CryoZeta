@@ -596,7 +596,7 @@ class Attention(nn.Module):
         q, k, v = self._prep_qkv(q_x, kv_x, apply_scale=backend != "fpf_k2b")
 
         if backend == "fpf_k2b":
-            from cryozeta.kernels.flashpairformer import try_k2b
+            from cryozeta.third_party.fpf import try_k2b
 
             o = try_k2b(q, k, v, biases[1], biases[0])
             if o is not None:
@@ -610,7 +610,7 @@ class Attention(nn.Module):
 
         if backend == "triton":
             try:
-                from cryozeta.kernels.triton_triangle import try_triangle
+                from cryozeta.kernels.triattn_triton import try_triangle
             except (ImportError, OSError):
                 pass
             else:

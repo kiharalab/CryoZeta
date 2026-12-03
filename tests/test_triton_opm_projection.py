@@ -13,7 +13,7 @@ def test_opm_forward_passes_fused_projections_in_contraction_order(
 ):
     if torch.cuda.get_device_capability()[0] < 8:
         pytest.skip("requires CUDA BF16 tensor cores")
-    from cryozeta.kernels import triton_opm, triton_pair_projection as kernels
+    from cryozeta.kernels import opm_triton, pair_projection_triton as kernels
 
     torch.manual_seed(12)
     module = OuterProductMean(256, 4, 128).cuda().eval()
@@ -40,7 +40,7 @@ def test_opm_forward_passes_fused_projections_in_contraction_order(
         assert not use_tf32x3 and residual is None
         return a, b
 
-    monkeypatch.setattr(triton_opm, "try_triton_opm", contraction)
+    monkeypatch.setattr(opm_triton, "try_triton_opm", contraction)
     with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
         module.layer_norm.bias.normal_(std=0.2)
         a, b = module(m)

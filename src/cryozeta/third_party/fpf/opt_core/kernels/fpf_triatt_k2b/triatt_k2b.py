@@ -51,7 +51,7 @@ K2B_BASE = "flash_triattn.py (K2) sha256[:12]=d2775231db73"
 
 _K2_DOC = """Library kernel K2: flash triangle attention with pair bias (forward), 16-bit and fp32 inputs -- the same Triton kernels as
 opt_core/kernels/flash_triattn.py (identical arithmetic) with per-device frozen config tables in place of its per-capability rows
-(PF_TRIATTN_TABLE json override; device class detected from torch.cuda.get_device_name) and env alias PF_FLASH_IP == OF3T_FLASH_IP.
+(PF_TRIATTN_TABLE json override; device class selected by CUDA compute capability) and env alias PF_FLASH_IP == OF3T_FLASH_IP.
 Credit: the authors of that flash triangle-attention kernel.
 
 fp32 inputs: the two dots run at the tl.dot input_precision constexpr IP ('tf32' = the stock OpenFold3 predict-preset class, which
@@ -475,23 +475,14 @@ def _where() -> str:
     return _safe.where_word(_CELL["cc"], _safe.triton_mm())
 
 
-def _pf_resolve_cells(tab, cc, name):
-    """k2b_cells/v2: compute capability FIRST ('by_cc' -> 'entries'), device-name substring only as a secondary match ('by_name'); v1 tables
-    (top-level device-name substring keys) still accepted.  Returns (entry_key | None, entry_dict | None, how)."""
-    cc = tuple(int(x) for x in cc)
-    if isinstance(tab.get("by_cc"), dict):
-        ent = tab["by_cc"].get(f"{cc[0]}.{cc[1]}")
-        if ent is not None:
-            key = ent if isinstance(ent, str) else ent.get("entry")
-            return key, (tab.get("entries") or {}).get(key), "cc"
-        for sub, key in (tab.get("by_name") or {}).items():
-            if sub in name:
-                return key, (tab.get("entries") or {}).get(key), "name(secondary)"
-        return None, None, "no cc/name match"
-    for key, val in tab.items():
-        if isinstance(val, dict) and not key.startswith("_") and key in name:
-            return key, val, "name(v1)"
-    return None, None, "no name match (v1 table)"
+def _pf_resolve_cells(tab, cc):
+    """Resolve an optional tuning entry by CUDA compute capability."""
+    by_cc = tab.get("by_cc") or {}
+    ent = by_cc.get(f"{cc[0]}.{cc[1]}")
+    if ent is None:
+        return None, None, "no cc match"
+    key = ent if isinstance(ent, str) else ent.get("entry")
+    return key, (tab.get("entries") or {}).get(key), "cc"
 
 
 def _pf_load_device_table():
@@ -506,7 +497,7 @@ def _pf_load_device_table():
             return None
         cc = tuple(torch.cuda.get_device_capability(0)); dev = torch.cuda.get_device_name(0)
         _CELL["cc"] = (int(cc[0]), int(cc[1]))
-        key, val, how = _pf_resolve_cells(tab, cc, dev)
+        key, val, how = _pf_resolve_cells(tab, cc)
         if val is None:                      # no entry names this compute capability: the package default cell (the tuned settings serve everyone), ONE info line;
             _CELL["no_cell"] = True            # a BUILD failure of it at launch drops to the SAFE cell (safe_settings)
             _NET.inform("no row for cc %d.%d (%s, %r, %s)" % (cc[0], cc[1], how, dev, os.path.basename(path)), _where(), tuned=_safe.table_ccs(tab.get("by_cc") or {}))

@@ -21,8 +21,8 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 try:
-    from cryozeta.kernels.triton_cast_silu import cast_silu
-    from cryozeta.kernels.triton_geglu import try_geglu
+    from cryozeta.kernels.cast_silu_triton import cast_silu
+    from cryozeta.kernels.geglu_triton import try_geglu
 except ImportError:
     cast_silu = None
     try_geglu = None

@@ -26,7 +26,7 @@ def test_intermul_cpu_fallback_exact(outgoing):
 def test_intermul_sequential_matches_legacy_cuda(monkeypatch, outgoing, mask_dtype):
     if not torch.cuda.is_available() or torch.cuda.get_device_capability()[0] < 8:
         pytest.skip("Requires CUDA SM80 or newer")
-    from cryozeta.kernels import triton_point_residue as kernels
+    from cryozeta.kernels import point_residue_triton as kernels
 
     torch.manual_seed(32)
     module = (

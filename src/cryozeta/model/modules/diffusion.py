@@ -16,8 +16,8 @@
 import torch
 import torch.nn as nn
 
-from cryozeta.kernels.triton_pair_conditioning import project_pair_conditioning
-from cryozeta.kernels.triton_relpos import (
+from cryozeta.kernels.pair_conditioning_triton import project_pair_conditioning
+from cryozeta.kernels.relpos_triton import (
     pack_relpos_weight,
     project_relpos,
     relpos_dtype,

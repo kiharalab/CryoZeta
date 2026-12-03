@@ -42,7 +42,7 @@ def opm_chunked(a, b, weight, bias, norm, chunk_size=16, *, residual=None):
     """Contract MSA projections in chunks and normalize the pair update."""
     precision = _TRITON_OPM_PRECISION.get()
     if not torch.compiler.is_compiling() and precision is not None:
-        from cryozeta.kernels.triton_opm import try_triton_opm
+        from cryozeta.kernels.opm_triton import try_triton_opm
 
         output = try_triton_opm(
             a,

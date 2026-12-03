@@ -4,7 +4,7 @@ import torch
 import triton
 import triton.language as tl
 
-from cryozeta.kernels.triton_pair_projection import layer_norm, project
+from cryozeta.kernels.pair_projection_triton import layer_norm, project
 
 
 @triton.jit

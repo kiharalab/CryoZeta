@@ -8,7 +8,6 @@ import triton
 import triton.language as tl
 from triton.errors import TritonError
 
-
 _unavailable_devices = set()
 
 

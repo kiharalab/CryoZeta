@@ -29,7 +29,8 @@ Behaviour of the standalone copy (upstream code paths, not edits):
 - `generic._stamp_api` tries `opt_core.kernels.trimul.native`. It gets ImportError and returns None, so no probe-verdict stamps are written and the warm probe runs in every process.
 - Version strings: `fpf_trimul_v4.__version__` = 4.4.6 (the META json says 4.4.4); K2B v1.1.1.
 
-CryoZeta loads both providers lazily from `cryozeta/kernels/flashpairformer.py`.
+CryoZeta loads both providers lazily from `cryozeta/third_party/fpf/__init__.py`.
+K2B tuning tables select entries by compute capability.
 K2B and TriMul v4 are available through the inference options documented in
 [`docs/inference-kernels.md`](../../../../docs/inference-kernels.md). The Protenix
 license copy has normalized trailing whitespace.

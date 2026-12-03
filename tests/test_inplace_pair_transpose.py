@@ -19,7 +19,7 @@ def test_transpose_cpu_fallback():
 
 @pytest.mark.parametrize("capability", [(7, 5), (8, 0)])
 def test_transpose_dispatch_and_partial_write_error(monkeypatch, capability):
-    from cryozeta.kernels import triton_inplace_transpose as kernels
+    from cryozeta.kernels import inplace_transpose_triton as kernels
 
     x = torch.randn(11, 11, 4)
     original = x.clone()
@@ -162,7 +162,7 @@ def test_transpose_offline_compile(arch):
     from triton.backends.compiler import GPUTarget
     from triton.compiler import ASTSource
 
-    from cryozeta.kernels.triton_inplace_transpose import _transpose_square
+    from cryozeta.kernels.inplace_transpose_triton import _transpose_square
 
     source = ASTSource(
         _transpose_square,

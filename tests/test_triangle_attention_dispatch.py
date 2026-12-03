@@ -36,7 +36,7 @@ def test_triangle_cuda_dispatch_preserves_batched_mask_and_bias(
     pytest.importorskip("triton")
     if torch.cuda.get_device_capability()[0] < 8:
         pytest.skip("Requires SM80 or newer")
-    from cryozeta.kernels import triton_triangle
+    from cryozeta.kernels import triattn_triton
 
     torch.manual_seed(15)
     layer = TriangleAttention(32, 16, 2, starting=starting).eval().cuda()
@@ -48,7 +48,7 @@ def test_triangle_cuda_dispatch_preserves_batched_mask_and_bias(
     if not starting:
         mask = mask[:1]
     calls = []
-    original = triton_triangle.try_triangle
+    original = triattn_triton.try_triangle
 
     def trace(q, k, v, biases):
         assert biases[1].size(-4) == 1
@@ -58,7 +58,7 @@ def test_triangle_cuda_dispatch_preserves_batched_mask_and_bias(
         calls.append(True)
         return result
 
-    monkeypatch.setattr(triton_triangle, "try_triangle", trace)
+    monkeypatch.setattr(triattn_triton, "try_triangle", trace)
     with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
         layer.mha.linear_o.weight.normal_(std=32**-0.5)
         expected = layer(x, mask, chunk_size=chunk_size)
@@ -75,7 +75,7 @@ def test_triangle_attention_row_chunk_dispatches_beyond_4096(monkeypatch):
     pytest.importorskip("triton")
     if torch.cuda.get_device_capability()[0] < 8:
         pytest.skip("Requires SM80 or newer")
-    from cryozeta.kernels import triton_triangle
+    from cryozeta.kernels import triattn_triton
 
     torch.manual_seed(21)
     length = 4097
@@ -84,7 +84,7 @@ def test_triangle_attention_row_chunk_dispatches_beyond_4096(monkeypatch):
     x = torch.randn(2, length, 16, device="cuda", dtype=torch.bfloat16)
     keep = torch.rand(2, 1, 1, length, device="cuda") > 0.15
     bias = torch.randn(1, 1, length, length, device="cuda", dtype=x.dtype)
-    original = triton_triangle.try_triangle
+    original = triattn_triton.try_triangle
     launches = []
 
     def trace(*args):
@@ -93,7 +93,7 @@ def test_triangle_attention_row_chunk_dispatches_beyond_4096(monkeypatch):
         launches.append(True)
         return result
 
-    monkeypatch.setattr(triton_triangle, "try_triangle", trace)
+    monkeypatch.setattr(triattn_triton, "try_triangle", trace)
     with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
         layer.linear_o.weight.normal_(std=16**-0.5)
         expected = layer(x, x, [keep, bias], triangle_mask_is_raw=True)

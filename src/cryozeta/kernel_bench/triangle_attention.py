@@ -121,7 +121,7 @@ def main(argv=None):
         del x, module
         scaled = q / math.sqrt(width)
         biases = [additive_mask, bias]
-        from cryozeta.kernels.triton_triangle import try_triangle
+        from cryozeta.kernels.triattn_triton import try_triangle
 
         if try_triangle(scaled, k, v, biases) is None:
             parser.error(

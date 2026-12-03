@@ -18,7 +18,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from cryozeta.kernels.triton_relpos import (
+from cryozeta.kernels.relpos_triton import (
     pack_relpos_weight,
     project_relpos,
     relpos_dtype,

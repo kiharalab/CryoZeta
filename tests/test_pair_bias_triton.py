@@ -10,7 +10,7 @@ def test_pair_bias_cuda_projection_and_attention(monkeypatch, batched):
     pytest.importorskip("triton")
     if torch.cuda.get_device_capability()[0] < 8:
         pytest.skip("Requires SM80 or newer")
-    from cryozeta.kernels import triton_pair_bias, triton_triangle
+    from cryozeta.kernels import pair_bias_triton, triattn_triton
 
     torch.manual_seed(9)
     factory = dict(device="cuda", dtype=torch.bfloat16)
@@ -32,12 +32,12 @@ def test_pair_bias_cuda_projection_and_attention(monkeypatch, batched):
         return traced
 
     monkeypatch.setattr(
-        triton_pair_bias,
+        pair_bias_triton,
         "try_project_pair_bias",
-        record(triton_pair_bias.try_project_pair_bias),
+        record(pair_bias_triton.try_project_pair_bias),
     )
     monkeypatch.setattr(
-        triton_triangle, "try_triangle", record(triton_triangle.try_triangle)
+        triattn_triton, "try_triangle", record(triattn_triton.try_triangle)
     )
     with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
         layer.attention.linear_o.weight.normal_(std=192**-0.5)

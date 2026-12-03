@@ -141,7 +141,7 @@ class TriangleAttention(nn.Module):
         return add(x, update, inplace=inplace_safe)
 
     def _try_add_streamed_residual_(self, x, mask, chunk_size, use_lma) -> bool:
-        from cryozeta.kernels.triton_pair_bias import try_project_pair_bias
+        from cryozeta.kernels.pair_bias_triton import try_project_pair_bias
 
         if x.ndim == 4:
             x = x.squeeze(0)

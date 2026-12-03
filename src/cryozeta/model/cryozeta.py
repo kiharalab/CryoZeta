@@ -346,8 +346,8 @@ class CryoZeta(nn.Module):
                 or self.linear_no_bias_z_cycle.weight.dtype == torch.bfloat16
             )
         ):
-            from cryozeta.kernels.triton_pair_projection import supports_bf16_fusion
-            from cryozeta.kernels.triton_pair_recycling import recycle_pair
+            from cryozeta.kernels.pair_projection_triton import supports_bf16_fusion
+            from cryozeta.kernels.pair_recycling_triton import recycle_pair
 
             if supports_bf16_fusion(
                 z_init, self.layernorm_z_cycle, self.linear_no_bias_z_cycle

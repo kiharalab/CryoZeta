@@ -15,7 +15,7 @@ import torch.nn.functional as F
 
 sys.path.insert(0, "src")
 
-from cryozeta.kernels.triton_transition import try_fused_transition
+from cryozeta.kernels.transition_triton import try_fused_transition
 
 # Hard cap on rows materialized for the fp64 reference in one chunk.
 REF_CHUNK = 4096

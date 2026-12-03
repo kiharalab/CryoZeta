@@ -127,7 +127,7 @@ class Transition(nn.Module):
         budget = self.inference_chunk_budget_bytes
         if budget <= 0:
             return False
-        from cryozeta.kernels.triton_transition import try_fused_transition
+        from cryozeta.kernels.transition_triton import try_fused_transition
 
         return (
             try_fused_transition(
@@ -196,7 +196,7 @@ class Transition(nn.Module):
                 and torch.backends.cuda.preferred_blas_library().name == "Cublas"
                 and torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction
                 is True
-                and torch.cuda.get_device_name(x.device) == "NVIDIA RTX A6000"
+                and torch.cuda.get_device_capability(x.device)[0] >= 8
             )
             confidence_budget = self.inference_hidden_budget_bytes
             chunk_budget = getattr(self, "inference_chunk_budget_bytes", 0)
@@ -222,7 +222,7 @@ class Transition(nn.Module):
             x = x.reshape(-1, dim_size)
             if use_confidence_fusion or use_chunked_fusion:
                 try:
-                    from cryozeta.kernels.triton_transition import try_fused_transition
+                    from cryozeta.kernels.transition_triton import try_fused_transition
                 except (ImportError, OSError):
                     pass
                 else:

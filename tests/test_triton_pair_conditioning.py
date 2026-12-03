@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from cryozeta.kernels.triton_relpos import triton
+from cryozeta.kernels.relpos_triton import triton
 from cryozeta.model.modules.diffusion import DiffusionModule
 
 pytestmark = pytest.mark.skipif(

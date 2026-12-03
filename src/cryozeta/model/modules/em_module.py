@@ -39,7 +39,7 @@ def transpose_pair_inference(pair: torch.Tensor) -> torch.Tensor:
         and not torch.is_grad_enabled()
         and not torch.compiler.is_compiling()
     ):
-        from cryozeta.kernels.triton_inplace_transpose import try_transpose_pair_
+        from cryozeta.kernels.inplace_transpose_triton import try_transpose_pair_
 
         if try_transpose_pair_(pair):
             return pair
@@ -372,8 +372,8 @@ class InterMultiplicativeUpdate(nn.Module):
             and z.shape[0] == z.shape[1]
             and residual.shape == (p.shape[0], z.shape[0], self.c_pz)
         ):
-            from cryozeta.kernels.triton_pair_projection import supports_bf16_fusion
-            from cryozeta.kernels.triton_point_residue import add_point_residue_update
+            from cryozeta.kernels.pair_projection_triton import supports_bf16_fusion
+            from cryozeta.kernels.point_residue_triton import add_point_residue_update
 
             if supports_bf16_fusion(residual, self.layer_norm_out, self.linear_z):
                 z_l = self._project_and_reduce(
@@ -401,7 +401,7 @@ class InterMultiplicativeUpdate(nn.Module):
         return out if residual is None else add(residual, out, inplace=inplace_safe)
 
     def _project_and_reduce(self, pair, norm, value, gate, mask=None):
-        from cryozeta.kernels.triton_point_residue import reduce_gated_pair
+        from cryozeta.kernels.point_residue_triton import reduce_gated_pair
 
         projected = value(norm(pair))
         if mask is not None:

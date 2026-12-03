@@ -99,7 +99,7 @@ class OuterProductMean(nn.Module):
             and self.c_hidden == 128
             and (m.is_contiguous() or m.transpose(0, 1).is_contiguous())
         ):
-            from cryozeta.kernels.triton_pair_projection import (
+            from cryozeta.kernels.pair_projection_triton import (
                 opm_project,
                 supports_bf16_fusion,
             )

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from cryozeta.kernels import triton_transition as kernels
+from cryozeta.kernels import transition_triton as kernels
 from cryozeta.model.modules.em_module import PointResidueTransition
 
 

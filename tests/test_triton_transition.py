@@ -4,7 +4,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from cryozeta.kernels import triton_transition
+from cryozeta.kernels import transition_triton
 from cryozeta.model.modules.primitives import Transition
 
 
@@ -20,7 +20,7 @@ from cryozeta.model.modules.primitives import Transition
     ],
 )
 def test_budget_dispatches_tiled_transition(monkeypatch, dtype, autocast, c_in, n):
-    if triton_transition.triton is None or torch.cuda.get_device_capability()[0] < 8:
+    if transition_triton.triton is None or torch.cuda.get_device_capability()[0] < 8:
         pytest.skip("Requires a CUDA device supported by the Transition kernel")
 
     torch.manual_seed(5)
@@ -65,7 +65,7 @@ def test_budget_dispatches_tiled_transition(monkeypatch, dtype, autocast, c_in, 
             def fail_if_triton(*args, **kwargs):
                 pytest.fail("Native chunking dispatched Triton")
 
-            patch.setattr(triton_transition, "try_fused_transition", fail_if_triton)
+            patch.setattr(transition_triton, "try_fused_transition", fail_if_triton)
             eager = layer(x)
         reference.inference_chunk_budget_bytes = layer.inference_chunk_budget_bytes
         reference.inference_use_chunked_triton = False
@@ -83,7 +83,7 @@ def test_budget_dispatches_tiled_transition(monkeypatch, dtype, autocast, c_in, 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires CUDA")
 @torch.inference_mode()
 def test_confidence_transition_dispatch_on_ampere_or_newer(monkeypatch):
-    if triton_transition.triton is None or torch.cuda.get_device_capability()[0] < 8:
+    if transition_triton.triton is None or torch.cuda.get_device_capability()[0] < 8:
         pytest.skip("Requires Triton and CUDA SM80 or newer")
     layer = Transition(128, 4).eval().cuda()
     layer.linear_no_bias.weight.normal_(std=512**-0.5)
@@ -104,7 +104,7 @@ def test_confidence_transition_dispatch_on_ampere_or_newer(monkeypatch):
 @pytest.mark.parametrize("autocast", [False, True])
 @torch.inference_mode()
 def test_hybrid_bf16_transition_preserves_reference_rounding(autocast):
-    if triton_transition.triton is None or torch.cuda.get_device_capability()[0] < 8:
+    if transition_triton.triton is None or torch.cuda.get_device_capability()[0] < 8:
         pytest.skip("Requires Triton and CUDA SM80 or newer")
     torch.manual_seed(19)
     c_in, n = 128, 4
@@ -122,7 +122,7 @@ def test_hybrid_bf16_transition_preserves_reference_rounding(autocast):
         # Use the same GEMM batch sizes as the hybrid route. cuBLAS can
         # select different BF16 reduction paths for an unchunked call.
         expected = torch.cat([layer(chunk) for chunk in x.split(64, dim=0)])
-        actual = triton_transition.try_fused_transition(
+        actual = transition_triton.try_fused_transition(
             x,
             layer.layernorm1.weight,
             layer.layernorm1.bias,
@@ -140,7 +140,7 @@ def test_hybrid_bf16_transition_preserves_reference_rounding(autocast):
 
 
 def test_inplace_transition_propagates_failure_after_partial_write(monkeypatch):
-    if triton_transition.triton is None:
+    if transition_triton.triton is None:
         pytest.skip("Requires Triton")
 
     monkeypatch.setattr(torch.Tensor, "is_cuda", property(lambda self: True))
@@ -149,17 +149,17 @@ def test_inplace_transition_propagates_failure_after_partial_write(monkeypatch):
 
     def fail_after_first_chunk(x, ln_w, ln_b, wa, wb, wo, out, *args):
         out[:32].add_(1)
-        raise triton_transition.TritonError("second chunk failed")
+        raise transition_triton.TritonError("second chunk failed")
 
     monkeypatch.setattr(
-        triton_transition, "_chunked_transition", fail_after_first_chunk
+        transition_triton, "_chunked_transition", fail_after_first_chunk
     )
     layer = Transition(128, 2).eval()
     layer.inference_chunk_budget_bytes = 32 * 256 * 4
     x = torch.zeros(33, 128)
     with (
         torch.no_grad(),
-        pytest.raises(triton_transition.TritonError, match="second chunk"),
+        pytest.raises(transition_triton.TritonError, match="second chunk"),
     ):
         layer.add_fused_residual_(x)
     assert torch.all(x[:32] == 1)

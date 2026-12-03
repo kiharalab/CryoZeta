@@ -6,7 +6,7 @@ from cryozeta.openfold_local.model.triangular_attention import TriangleAttention
 
 @pytest.mark.parametrize("starting", [False, True])
 def test_triangle_streaming_cpu_pass2_exact(monkeypatch, starting):
-    from cryozeta.kernels import triton_pair_bias
+    from cryozeta.kernels import pair_bias_triton
 
     layer = TriangleAttention(8, 4, 2, starting=starting).eval()
     pair = torch.randn(1, 13, 13, 8)
@@ -19,7 +19,7 @@ def test_triangle_streaming_cpu_pass2_exact(monkeypatch, starting):
         assert torch.equal(x, expected if starting else expected.transpose(0, 1))
         return linear(norm(x)).permute(2, 0, 1)
 
-    monkeypatch.setattr(triton_pair_bias, "try_project_pair_bias", native_projection)
+    monkeypatch.setattr(pair_bias_triton, "try_project_pair_bias", native_projection)
     with torch.no_grad():
         layer.mha.linear_o.weight.normal_(std=0.2)
         expected = pair + layer(pair, mask, chunk_size=4, inplace_safe=True)
@@ -41,7 +41,7 @@ def test_triangle_streaming_cpu_pass2_exact(monkeypatch, starting):
 def test_triangle_streaming_cuda(monkeypatch, starting):
     if not torch.cuda.is_available() or torch.cuda.get_device_capability()[0] < 8:
         pytest.skip("Requires CUDA SM80 or newer")
-    from cryozeta.kernels import triton_pair_bias, triton_triangle
+    from cryozeta.kernels import pair_bias_triton, triattn_triton
 
     torch.manual_seed(44)
     n = 259
@@ -50,8 +50,8 @@ def test_triangle_streaming_cuda(monkeypatch, starting):
     pair = torch.randn(n, n, 128, device="cuda", dtype=torch.bfloat16)
     mask = (torch.rand(n, n, device="cuda") > 0.2).T
     launches = []
-    project = triton_pair_bias.try_project_pair_bias
-    attention = triton_triangle.try_triangle
+    project = pair_bias_triton.try_project_pair_bias
+    attention = triattn_triton.try_triangle
 
     def check_bias(x, norm, linear):
         actual = project(x, norm, linear)
@@ -89,8 +89,8 @@ def test_triangle_streaming_cuda(monkeypatch, starting):
         layer.mha.inference_triangle_backend = "triton"
         expected = pair + layer(pair, mask, chunk_size=256, inplace_safe=True)
         layer.use_triton_pair_bias = True
-        monkeypatch.setattr(triton_pair_bias, "try_project_pair_bias", check_bias)
-        monkeypatch.setattr(triton_triangle, "try_triangle", check_attention)
+        monkeypatch.setattr(pair_bias_triton, "try_project_pair_bias", check_bias)
+        monkeypatch.setattr(triattn_triton, "try_triangle", check_attention)
         actual = layer.add_residual(pair, mask, chunk_size=256, inplace_safe=True)
     assert actual is pair
     assert launches == ["bias", 256, 3]
@@ -109,7 +109,7 @@ def test_triangle_bias_offline_compile(arch):
     from triton.backends.compiler import GPUTarget
     from triton.compiler import ASTSource
 
-    from cryozeta.kernels.triton_pair_bias import _project_pair_bias
+    from cryozeta.kernels.pair_bias_triton import _project_pair_bias
 
     n = 5250
     constants = {
