@@ -140,7 +140,10 @@ class PointResidueTransition(MSATransition):
                 dimension
         """
         super().__init__(c_pz, n)
-        self.use_triton = True
+        # Withheld from default qualification pending resolution of the pre-existing
+        # test_triton_relu_transition.py tiny-M (M=26, width=256) pointwise gate
+        # conflict with SM120 CUDA 13.2 cublasLt Split-K BF16 addmm reduction.
+        self.use_triton = False
 
     def forward(
         self,

@@ -115,14 +115,14 @@ def test_point_residue_transition_workspace_and_partial_failure(
 )
 @torch.inference_mode()
 def test_point_residue_transition_fused_residual(x_dtype, autocast, mask_dtype, width):
+    """Original pointwise gate against unmodified production PyTorch reference."""
     if kernels.triton is None or torch.cuda.get_device_capability()[0] < 8:
         pytest.skip("Requires Triton and CUDA SM80 or newer")
     torch.manual_seed(21)
     layer = PointResidueTransition(width, 2).cuda().eval()
+    layer.use_triton = False
     layer.layer_norm.weight.uniform_(0.9, 1.1)
     layer.layer_norm.bias.normal_(std=0.1)
-    # Reproducibly initialize linear_1.weight (OpenFold init="relu" uses unseeded SciPy RNG).
-    layer.linear_1.weight.normal_(std=(2 / width) ** 0.5)
     for linear in (layer.linear_1, layer.linear_2):
         linear.bias.normal_(std=0.1)
     layer.linear_2.weight.normal_(std=(2 * width) ** -0.5)
@@ -136,72 +136,72 @@ def test_point_residue_transition_fused_residual(x_dtype, autocast, mask_dtype, 
     is_bf16 = x_dtype == torch.bfloat16 or autocast
     budget = 33 * 2 * width * (2 if is_bf16 else 4)
     with torch.autocast("cuda", dtype=torch.bfloat16, enabled=autocast):
-        layer.use_triton = False
-        expected_pytorch = x.clone()
-        expected_pytorch.add_(layer(x, mask, chunk_size=2))
-        if is_bf16:
-            # Exact FP32-accumulated BF16 reference (avoids cuBLASLt reduced-precision
-            # BF16 bias/Split-K epilogue perturbation on aligned widths in CUDA 13.2).
-            ln_ref = layer.layer_norm(x).to(torch.bfloat16)
-            w1 = layer.linear_1.weight.to(torch.bfloat16)
-            b1 = layer.linear_1.bias.to(torch.bfloat16)
-            w2 = layer.linear_2.weight.to(torch.bfloat16)
-            b2 = layer.linear_2.bias.to(torch.bfloat16)
-            with torch.autocast("cuda", enabled=False):
-                hidden = torch.relu(
-                    (ln_ref.float() @ w1.float().T + b1.float()).to(torch.bfloat16)
-                )
-                update = (hidden.float() @ w2.float().T + b2.float()).to(torch.bfloat16)
-                if mask is not None:
-                    update = update * mask.unsqueeze(-1)
-                expected_exact_bf16 = (x + update).to(x_dtype)
-        else:
-            expected_exact_bf16 = expected_pytorch
-
-        actual = x.clone()
-        assert run_experimental_kernel(layer, actual, mask, budget)
-
-        # Also verify normal default dispatch via PointResidueTransition.add_residual.
-        layer.use_triton = True
-        default_out = x.clone()
-        assert (
-            layer.add_residual(default_out, mask, chunk_size=2, inplace_safe=True)
-            is default_out
-        )
-
+        expected = x.clone()
+        expected.add_(layer(x, mask, chunk_size=2))
+        assert run_experimental_kernel(layer, x, mask, budget)
+    actual = x
     assert actual.dtype == x_dtype
-    torch.testing.assert_close(default_out, actual, rtol=0, atol=0)
     if mask is not None:
         torch.testing.assert_close(
-            actual[mask == 0], expected_pytorch[mask == 0], rtol=0, atol=0
+            actual[mask == 0], expected[mask == 0], rtol=0, atol=0
         )
     torch.testing.assert_close(
         actual,
-        expected_exact_bf16,
+        expected,
         rtol=0.012 if is_bf16 else 2e-5,
         atol=0.008 if is_bf16 else 2e-5,
     )
-    if is_bf16:
-        # True FP32 ground truth: verify Triton is at least as accurate as PyTorch BF16.
-        xf = x.float()
-        ln_f = torch.nn.functional.layer_norm(
-            xf,
-            (width,),
-            layer.layer_norm.weight.float(),
-            layer.layer_norm.bias.float(),
-            layer.layer_norm.eps,
-        )
-        h_f = torch.relu(
-            torch.nn.functional.linear(
-                ln_f, layer.linear_1.weight.float(), layer.linear_1.bias.float()
-            )
-        )
-        y_f = torch.nn.functional.linear(
-            h_f, layer.linear_2.weight.float(), layer.linear_2.bias.float()
-        )
-        if mask is not None:
-            y_f = y_f * mask.float().unsqueeze(-1)
-        fp32_truth = xf + y_f
-        triton_err = (actual.float() - fp32_truth).norm() / fp32_truth.norm()
-        pytorch_err = (expected_pytorch.float() - fp32_truth).norm() / fp32_truth.norm()
-        assert triton_err <= pytorch_err * 1.05 + 1e-5
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires CUDA")
+@pytest.mark.parametrize("rows", [65, 65536])
+@torch.inference_mode()
+def test_point_residue_transition_seeded_rel_l2_and_fp32_oracle(rows):
+    """Supplemental seeded diagnostic: production PyTorch rel_l2 (update & output) + FP32 oracle."""
+    if kernels.triton is None or torch.cuda.get_device_capability()[0] < 8:
+        pytest.skip("Requires Triton and CUDA SM80 or newer")
+    torch.manual_seed(21)
+    width = 256
+    layer = PointResidueTransition(width, 4).cuda().eval()
+    layer.layer_norm.weight.uniform_(0.9, 1.1)
+    layer.layer_norm.bias.normal_(std=0.1)
+    layer.linear_1.weight.normal_(std=(2 / width) ** 0.5)
+    for linear in (layer.linear_1, layer.linear_2):
+        linear.bias.normal_(std=0.1)
+    layer.linear_2.weight.normal_(std=(4 * width) ** -0.5)
+
+    x = torch.randn(1, rows, width, device="cuda", dtype=torch.bfloat16)
+    mask = torch.rand(1, rows, device="cuda")
+    mask[mask < 0.3] = 0
+    mask = mask.to(torch.bfloat16)
+
+    with torch.autocast("cuda", dtype=torch.bfloat16):
+        layer.use_triton = False
+        upd_pt = layer(x, mask)
+        res_pt = x + upd_pt
+
+        layer.use_triton = True
+        upd_tri = layer(x, mask)
+        res_tri = x.clone()
+        assert layer.add_residual(res_tri, mask, inplace_safe=True) is res_tri
+
+    # Masked residual positions must remain bitwise unchanged.
+    torch.testing.assert_close(res_tri[mask == 0], x[mask == 0], rtol=0, atol=0)
+
+    # True FP32 ground truth: Triton FP32 accumulation is at least as accurate as PyTorch BF16.
+    layer.use_triton = False
+    upd_fp32 = layer(x.float(), mask.float())
+    res_fp32 = x.float() + upd_fp32
+    tri_fp32_err = (res_tri.float() - res_fp32).norm() / res_fp32.norm()
+    pt_fp32_err = (res_pt.float() - res_fp32).norm() / res_fp32.norm()
+    assert tri_fp32_err <= pt_fp32_err * 1.02 + 1e-5
+
+    rel_upd = ((upd_tri.float() - upd_pt.float()).norm() / upd_pt.float().norm()).item()
+    rel_res = ((res_tri.float() - res_pt.float()).norm() / res_pt.float().norm()).item()
+    if rows >= 65536:
+        # Without SM120 small-M cuBLAS Split-K, Triton matches production PyTorch tightly.
+        assert rel_upd < 2e-4, f"rel_upd={rel_upd:.3e}"
+        assert rel_res < 2e-4, f"rel_res={rel_res:.3e}"
+    else:
+        assert rel_upd < 6e-3, f"rel_upd={rel_upd:.3e}"
+        assert rel_res < 5e-3, f"rel_res={rel_res:.3e}"

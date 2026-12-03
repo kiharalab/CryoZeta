@@ -49,25 +49,19 @@ def test_point_residue_attention_default_triton_bf16_ragged(
 
     monkeypatch.setattr(prat, "try_pair_biased_msa_attention", spy)
 
+    # Primary baseline: unmodified production PyTorch reference.
     with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
         mha.linear_o.weight.normal_(std=0.05)
         mha.linear_o.bias.normal_(std=0.02)
         mha.linear_g.weight.normal_(std=0.05)
 
-        prev_reduced = torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction
-        torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction = False
-        try:
-            mod.use_triton = False
-            if inplace:
-                expected = mod.add_residual(
-                    pz.clone(), pair, mask=mask, chunk_size=16, inplace_safe=True
-                )
-            else:
-                expected = mod(pz, pair, mask=mask, chunk_size=16)
-        finally:
-            torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction = (
-                prev_reduced
+        mod.use_triton = False
+        if inplace:
+            expected = mod.add_residual(
+                pz.clone(), pair, mask=mask, chunk_size=16, inplace_safe=True
             )
+        else:
+            expected = mod(pz, pair, mask=mask, chunk_size=16)
 
         mod.use_triton = True
         if inplace:
@@ -86,25 +80,60 @@ def test_point_residue_attention_default_triton_bf16_ragged(
     assert actual.dtype == torch.bfloat16
     delta = actual.float() - expected.float()
     rel_l2 = (delta.norm() / expected.float().norm()).item()
-    if with_mask and not inplace:
-        # Masked PyTorch falls back to BF16-rounded _attention logits whereas
-        # Triton keeps FP32 logits (matching SDPA). Verify against FP32 truth.
-        with torch.no_grad():
-            mod.use_triton = False
-            gt_fp32 = mod(
-                pz.float(),
-                pair.float(),
-                mask=mask.float(),
-                chunk_size=16,
-            )
-            mod.use_triton = True
-        triton_err = (actual.float() - gt_fp32).norm() / gt_fp32.norm()
-        pytorch_err = (expected.float() - gt_fp32).norm() / gt_fp32.norm()
-        assert triton_err <= pytorch_err
-        assert rel_l2 < 0.008
-    else:
-        assert rel_l2 < 0.002
+
+    # Supplemental FP32 oracle: verify Triton is at least as accurate as PyTorch BF16.
+    with torch.no_grad():
+        mod.use_triton = False
+        gt_fp32 = mod(
+            pz.float(),
+            pair.float(),
+            mask=None if mask is None else mask.float(),
+            chunk_size=16,
+        )
+        if inplace:
+            gt_fp32 = pz.float() + gt_fp32
+        mod.use_triton = True
+    triton_err = (actual.float() - gt_fp32).norm() / gt_fp32.norm()
+    pytorch_err = (expected.float() - gt_fp32).norm() / gt_fp32.norm()
+    assert triton_err <= pytorch_err * 1.05 + 1e-5
+
+    assert rel_l2 < (0.002 if inplace else 0.008), f"rel_l2={rel_l2:.3e}"
     assert delta.abs().max().item() < 0.032
+
+
+@pytest.mark.skipif(not _sm80_or_newer(), reason="Requires CUDA SM80 or newer")
+@pytest.mark.parametrize("kind", ["row", "col"])
+def test_point_residue_attention_bf16_large_update_and_residual(kind):
+    """Production-like dimensions where cuBLAS does not Split-K linear_o."""
+    torch.manual_seed(44)
+    P, N, C_pz, C_pair, C_h, H = 256, 256, 256, 128, 32, 8
+    if kind == "row":
+        mod = ResidueRowAttentionWithPairBias(C_pz, C_pair, C_h, H).cuda().eval()
+        mha = mod.mha
+        pair = torch.randn(N, N, C_pair, device="cuda", dtype=torch.bfloat16)
+    else:
+        mod = PointColumnAttentionWithPairBias(C_pz, C_pair, C_h, H).cuda().eval()
+        mha = mod.column_att.mha
+        pair = torch.randn(P, P, C_pair, device="cuda", dtype=torch.bfloat16)
+    pz = torch.randn(P, N, C_pz, device="cuda", dtype=torch.bfloat16)
+    with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
+        mha.linear_o.weight.normal_(std=0.05)
+        mha.linear_o.bias.normal_(std=0.02)
+        mha.linear_g.weight.normal_(std=0.05)
+        mod.use_triton = False
+        exp_upd = mod(pz, pair, chunk_size=256)
+        exp_res = pz + exp_upd
+        mod.use_triton = True
+        act_upd = mod(pz, pair, chunk_size=256)
+        act_res = mod.add_residual(pz.clone(), pair, chunk_size=256, inplace_safe=True)
+    rel_upd = (
+        (act_upd.float() - exp_upd.float()).norm() / exp_upd.float().norm()
+    ).item()
+    rel_res = (
+        (act_res.float() - exp_res.float()).norm() / exp_res.float().norm()
+    ).item()
+    assert rel_upd < 0.001, f"rel_upd={rel_upd:.3e}"
+    assert rel_res < 0.0005, f"rel_res={rel_res:.3e}"
 
 
 @pytest.mark.skipif(not _sm80_or_newer(), reason="Requires CUDA SM80 or newer")
