@@ -24,7 +24,7 @@ if [[ ! -s "$input" ]]; then
 fi
 test -s "$input"
 if [[ ! -s "$detected/$entry/CryoZeta-Detection/$entry.pt" ]]; then
-    pixi run --locked --as-is -e default cryozeta-detection "$input" "$detected" \
+    pixi run --locked --as-is -e default cryozeta-detection json-run "$input" "$detected" \
         --device cuda --checkpoint-path "$CRYOZETA_ASSETS_DIR/cryozeta-detection-v0.0.1.safetensors"
 fi
 test -s "$detected/$entry/CryoZeta-Detection/$entry.pt"
