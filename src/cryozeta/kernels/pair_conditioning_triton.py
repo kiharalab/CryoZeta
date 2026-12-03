@@ -1,4 +1,4 @@
-"""Fused FP32 normalization and projection for diffusion pair conditioning."""
+"""Fused normalization and projection for diffusion pair conditioning."""
 
 import torch
 
@@ -44,8 +44,9 @@ if triton is not None:
         weight_offset = n[:, None] * (2 * C) + k[None, :]
         w0 = tl.load(Weight + weight_offset)
         w1 = tl.load(Weight + weight_offset + C)
-        acc = tl.dot(x0, tl.trans(w0), input_precision="ieee")
-        acc = tl.dot(x1, tl.trans(w1), acc, input_precision="ieee")
+        dtype: tl.constexpr = Out.dtype.element_ty
+        acc = tl.dot(x0.to(dtype), tl.trans(w0.to(dtype)), input_precision="ieee")
+        acc = tl.dot(x1.to(dtype), tl.trans(w1.to(dtype)), acc, input_precision="ieee")
         tl.store(Out + m[:, None] * C + n[None, :], acc, m[:, None] < rows)
 
 

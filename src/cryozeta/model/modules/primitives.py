@@ -122,9 +122,9 @@ class Transition(nn.Module):
     def zero_init(self):
         nn.init.zeros_(self.linear_no_bias.weight)
 
-    def add_fused_residual_(self, x: torch.Tensor) -> bool:
+    def add_fused_residual_(self, x: torch.Tensor, *, default_budget: int = 0) -> bool:
         """Apply an eager diffusion pair Transition to its private output tile."""
-        budget = self.inference_chunk_budget_bytes
+        budget = self.inference_chunk_budget_bytes or default_budget
         if budget <= 0:
             return False
         from cryozeta.kernels.transition_triton import try_fused_transition
