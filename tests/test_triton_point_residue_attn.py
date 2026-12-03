@@ -47,15 +47,15 @@ def test_point_residue_attention_default_triton_bf16_ragged(
         launches.append(True)
         return orig(*args, **kwargs)
 
-    monkeypatch.setattr(prat, "try_pair_biased_msa_attention", spy)
-
     # Primary baseline: unmodified production PyTorch reference.
     with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
         mha.linear_o.weight.normal_(std=0.05)
         mha.linear_o.bias.normal_(std=0.02)
         mha.linear_g.weight.normal_(std=0.05)
 
-        mod.use_triton = False
+        monkeypatch.setattr(
+            prat, "try_pair_biased_msa_attention", lambda *a, **kw: None
+        )
         if inplace:
             expected = mod.add_residual(
                 pz.clone(), pair, mask=mask, chunk_size=16, inplace_safe=True
@@ -63,7 +63,7 @@ def test_point_residue_attention_default_triton_bf16_ragged(
         else:
             expected = mod(pz, pair, mask=mask, chunk_size=16)
 
-        mod.use_triton = True
+        monkeypatch.setattr(prat, "try_pair_biased_msa_attention", spy)
         if inplace:
             actual_in = pz.clone()
             version = actual_in._version
@@ -83,7 +83,9 @@ def test_point_residue_attention_default_triton_bf16_ragged(
 
     # Supplemental FP32 oracle: verify Triton is at least as accurate as PyTorch BF16.
     with torch.no_grad():
-        mod.use_triton = False
+        monkeypatch.setattr(
+            prat, "try_pair_biased_msa_attention", lambda *a, **kw: None
+        )
         gt_fp32 = mod(
             pz.float(),
             pair.float(),
@@ -92,7 +94,7 @@ def test_point_residue_attention_default_triton_bf16_ragged(
         )
         if inplace:
             gt_fp32 = pz.float() + gt_fp32
-        mod.use_triton = True
+        monkeypatch.setattr(prat, "try_pair_biased_msa_attention", orig)
     triton_err = (actual.float() - gt_fp32).norm() / gt_fp32.norm()
     pytorch_err = (expected.float() - gt_fp32).norm() / gt_fp32.norm()
     assert triton_err <= pytorch_err * 1.05 + 1e-5
@@ -103,8 +105,10 @@ def test_point_residue_attention_default_triton_bf16_ragged(
 
 @pytest.mark.skipif(not _sm80_or_newer(), reason="Requires CUDA SM80 or newer")
 @pytest.mark.parametrize("kind", ["row", "col"])
-def test_point_residue_attention_bf16_large_update_and_residual(kind):
+def test_point_residue_attention_bf16_large_update_and_residual(monkeypatch, kind):
     """Production-like dimensions where cuBLAS does not Split-K linear_o."""
+    from cryozeta.kernels import point_residue_attn_triton as prat
+
     torch.manual_seed(44)
     P, N, C_pz, C_pair, C_h, H = 256, 256, 256, 128, 32, 8
     if kind == "row":
@@ -116,14 +120,17 @@ def test_point_residue_attention_bf16_large_update_and_residual(kind):
         mha = mod.column_att.mha
         pair = torch.randn(P, P, C_pair, device="cuda", dtype=torch.bfloat16)
     pz = torch.randn(P, N, C_pz, device="cuda", dtype=torch.bfloat16)
+    orig = prat.try_pair_biased_msa_attention
     with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
         mha.linear_o.weight.normal_(std=0.05)
         mha.linear_o.bias.normal_(std=0.02)
         mha.linear_g.weight.normal_(std=0.05)
-        mod.use_triton = False
+        monkeypatch.setattr(
+            prat, "try_pair_biased_msa_attention", lambda *a, **kw: None
+        )
         exp_upd = mod(pz, pair, chunk_size=256)
         exp_res = pz + exp_upd
-        mod.use_triton = True
+        monkeypatch.setattr(prat, "try_pair_biased_msa_attention", orig)
         act_upd = mod(pz, pair, chunk_size=256)
         act_res = mod.add_residual(pz.clone(), pair, chunk_size=256, inplace_safe=True)
     rel_upd = (
@@ -138,7 +145,9 @@ def test_point_residue_attention_bf16_large_update_and_residual(kind):
 
 @pytest.mark.skipif(not _sm80_or_newer(), reason="Requires CUDA SM80 or newer")
 @pytest.mark.parametrize("kind", ["row", "col"])
-def test_point_residue_attention_fp32_parity(kind):
+def test_point_residue_attention_fp32_parity(monkeypatch, kind):
+    from cryozeta.kernels import point_residue_attn_triton as prat
+
     torch.manual_seed(42)
     P, N, C_pz, C_pair, C_h, H = 19, 23, 32, 32, 16, 2
     if kind == "row":
@@ -150,11 +159,14 @@ def test_point_residue_attention_fp32_parity(kind):
         mha = mod.column_att.mha
         pair = torch.randn(P, P, C_pair, device="cuda", dtype=torch.float32)
     pz = torch.randn(P, N, C_pz, device="cuda", dtype=torch.float32)
+    orig = prat.try_pair_biased_msa_attention
     with torch.no_grad():
         mha.linear_o.weight.normal_(std=0.05)
-        mod.use_triton = False
+        monkeypatch.setattr(
+            prat, "try_pair_biased_msa_attention", lambda *a, **kw: None
+        )
         expected = mod.add_residual(pz.clone(), pair, inplace_safe=True)
-        mod.use_triton = True
+        monkeypatch.setattr(prat, "try_pair_biased_msa_attention", orig)
         actual = mod.add_residual(pz.clone(), pair, inplace_safe=True)
     torch.testing.assert_close(actual, expected, rtol=1e-4, atol=1e-4)
 

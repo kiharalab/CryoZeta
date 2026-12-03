@@ -32,17 +32,11 @@ from cryozeta.model.generator import (
     sample_diffusion,
 )
 from cryozeta.model.utils import simple_merge_dict_list
-from cryozeta.openfold_local.model.outer_product_mean import OuterProductMean
 from cryozeta.openfold_local.model.primitives import LayerNorm
-from cryozeta.openfold_local.model.triangular_attention import TriangleAttention
-from cryozeta.openfold_local.model.triangular_multiplicative_update import (
-    TriangleMultiplicativeUpdate,
-)
 from cryozeta.utils.torch_utils import autocasting_disable_decorator
 
 from .modules.confidence import ConfidenceHead
 from .modules.diffusion import DiffusionModule
-from .modules.em_module import InterMultiplicativeUpdate
 from .modules.embedders import InputFeatureEmbedder, RelativePositionEncoding
 from .modules.empairformer import (
     EMPairformerStack,
@@ -59,7 +53,6 @@ from .modules.fitting import (
 )
 from .modules.head import DistogramHead, PointNoiseHead, PointResidueClassHead
 from .modules.primitives import LinearNoBias, Transition
-from .modules.transformer import AttentionPairBias
 
 
 def _count_protein_chain_breaks(ca_coordinate, sequences):
@@ -125,64 +118,15 @@ class CryoZeta(nn.Module):
                 configs.infer_setting, "use_triton_confidence_transition", False
             ),
         )
-        triangle_backend = getattr(
-            configs.infer_setting, "triangle_attention_backend", "triton"
-        )
-        if triangle_backend not in {"default", "triton", "fpf_k2b"}:
-            raise ValueError(f"Unknown triangle attention backend: {triangle_backend}")
-        use_fpf_trimul = getattr(configs.infer_setting, "use_fpf_trimul", False)
-        use_triton_trimul = getattr(configs.infer_setting, "use_triton_trimul", True)
-        use_biokernels_trimul = getattr(
-            configs.infer_setting, "use_biokernels_trimul", False
-        )
         chunk_budget_mib = getattr(
             configs.infer_setting, "transition_chunk_budget_mib", 0
         )
         if chunk_budget_mib < 0:
             raise ValueError("transition_chunk_budget_mib must be non-negative")
-        if (
-            triangle_backend != "default"
-            or use_fpf_trimul
-            or use_triton_trimul
-            or use_biokernels_trimul
-            or chunk_budget_mib
-        ):
+        if chunk_budget_mib:
             for module in self.modules():
-                if isinstance(module, TriangleAttention):
-                    module.mha.inference_triangle_backend = triangle_backend
-                elif isinstance(module, TriangleMultiplicativeUpdate):
-                    module.use_fpf_trimul = use_fpf_trimul
-                    module.use_triton_trimul = use_triton_trimul
-                    module.use_biokernels_trimul = use_biokernels_trimul
-                elif isinstance(module, Transition) and chunk_budget_mib:
+                if isinstance(module, Transition):
                     module.inference_chunk_budget_bytes = chunk_budget_mib * 1024**2
-
-        use_triton_opm = getattr(
-            configs.infer_setting, "use_triton_opm_projection", True
-        )
-        use_tiled_opm = getattr(
-            configs.infer_setting, "use_tiled_opm_projection", False
-        )
-        use_triton_pair_bias = getattr(
-            configs.infer_setting, "use_triton_pair_bias", True
-        )
-        use_triton_triangle_pair_bias = getattr(
-            configs.infer_setting, "use_triton_triangle_pair_bias", False
-        )
-        use_triton_point_residue = getattr(
-            configs.infer_setting, "use_triton_point_residue", True
-        )
-        for module in self.modules():
-            if isinstance(module, OuterProductMean):
-                module.use_triton_projection = use_triton_opm
-                module.use_tiled_projection = use_tiled_opm
-            elif isinstance(module, AttentionPairBias):
-                module.use_triton_pair_bias = use_triton_pair_bias
-            elif isinstance(module, TriangleAttention):
-                module.use_triton_pair_bias = use_triton_triangle_pair_bias
-        for module in self.empairformer_stack.modules():
-            if isinstance(module, InterMultiplicativeUpdate):
-                module.use_triton_output = use_triton_point_residue
 
         if getattr(configs.infer_setting, "use_triton_msa_weighted_averaging", False):
             for module in self.msa_module.modules():

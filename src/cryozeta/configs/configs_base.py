@@ -64,18 +64,9 @@ model_configs = {
         "diffusion_pair_bias_cache_mib": 64,  # 0 disables the PyTorch attention cache
         "cache_diffusion_atom_conditioning": True,
         "use_confidence_head": False,
-        "triangle_attention_backend": "triton",
-        # Triton BF16 inference paths enabled by default on SM80+ CUDA.
-        "use_triton_trimul": True,
-        "use_triton_opm_projection": True,
-        "use_tiled_opm_projection": False,
-        "use_triton_pair_bias": True,
-        "use_triton_triangle_pair_bias": False,
-        "use_triton_point_residue": True,
+        # Experimental/non-trunk Triton paths remain opt-in.
         "use_triton_msa_weighted_averaging": False,
         "use_triton_pair_recycling": False,
-        "use_fpf_trimul": False,
-        "use_biokernels_trimul": False,
         "transition_chunk_budget_mib": 0,
         "use_triton_confidence_transition": False,
         "lddt_metrics_sparse_enable": GlobalConfigValue("loss_metrics_sparse_enable"),

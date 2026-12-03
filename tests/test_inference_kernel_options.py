@@ -7,71 +7,23 @@ from cryozeta.openfold_local.model.triangular_multiplicative_update import (
     TriangleMultiplicationIncoming,
     TriangleMultiplicationOutgoing,
 )
-from cryozeta.third_party import fpf
 
 
-@pytest.mark.parametrize("backend", ["triton", "fpf_k2b"])
-def test_experimental_attention_preserves_cpu_fallback(backend):
+def test_triangle_attention_preserves_cpu_fallback_and_autograd():
     layer = TriangleAttention(8, 4, 2).eval()
     x = torch.randn(5, 5, 8)
     with torch.no_grad():
         layer.mha.linear_o.weight.normal_()
-        expected = layer(x, chunk_size=2)
-        layer.mha.inference_triangle_backend = backend
-        actual = layer(x, chunk_size=2)
-    assert torch.equal(actual, expected)
+        out = layer(x, chunk_size=2)
+        res = layer.add_residual(x.clone(), chunk_size=2, inplace_safe=True)
+    assert torch.isfinite(out).all()
+    torch.testing.assert_close(res, x + out, rtol=0, atol=0)
 
-
-@pytest.mark.parametrize("decline", [True, False])
-def test_k2b_dispatches_with_raw_mask_and_scales_pytorch_fallback(monkeypatch, decline):
-    layer = TriangleAttention(8, 4, 2).eval()
-    x = torch.randn(5, 5, 8)
-    mask = torch.rand(5, 5) > 0.3
-    calls = []
-
-    def k2b(q, k, v, bias, keep):
-        calls.append(True)
-        assert torch.equal(keep, mask[..., :, None, None, :])
-        assert torch.equal(q, unscaled_q)
-        return None if decline else v
-
-    monkeypatch.setattr(fpf, "try_k2b", k2b)
-    with torch.no_grad():
-        layer.mha.linear_o.weight.normal_()
-        normalized = layer.layer_norm(x)
-        unscaled_q, _, v = layer.mha._prep_qkv(
-            normalized, normalized, apply_scale=False
-        )
-        expected = (
-            layer(x, mask)
-            if decline
-            else layer.mha._wrap_up(v.transpose(-2, -3), normalized)
-        )
-        monkeypatch.setattr(torch.Tensor, "is_cuda", property(lambda self: True))
-        layer.mha.inference_triangle_backend = "fpf_k2b"
-        actual = layer(x, mask)
-    assert calls == [True]
-    assert torch.equal(actual, expected)
-
-
-def test_fpf_trimul_receives_residual_mode(monkeypatch):
-    module = TriangleMultiplicationOutgoing(c_z=8, c_hidden=8).eval()
-    z = torch.randn(5, 5, 8)
-    mask = torch.ones(5, 5)
-
-    def trimul(m, x, keep, *, residual):
-        assert m is module and x is z and keep is mask and residual
-        return x + 1
-
-    monkeypatch.setattr(fpf, "try_trimul", trimul)
-    module.use_fpf_trimul = True
-    actual = module(
-        z,
-        mask,
-        inplace_safe=True,
-        _add_with_inplace=True,
-    )
-    assert torch.equal(actual, z + 1)
+    layer.train()
+    x_grad = torch.randn(5, 5, 8, requires_grad=True)
+    y = layer.add_residual(x_grad, chunk_size=2, inplace_safe=False)
+    y.square().mean().backward()
+    assert x_grad.grad is not None
 
 
 @pytest.mark.parametrize(
@@ -86,7 +38,6 @@ def test_streamed_trimul_strided_mask_and_residual(layer):
     module = layer(c_z=128, c_hidden=128).eval().cuda()
     with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
         module.linear_z.weight.normal_(std=128**-0.5)
-        module.use_triton_trimul = True
         expected = module(z, mask.contiguous())
         expected_residual = z + expected
         actual = module(z, mask, inplace_safe=True, _add_with_inplace=True)

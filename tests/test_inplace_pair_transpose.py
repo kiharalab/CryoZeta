@@ -106,22 +106,25 @@ def test_empairformer_cuda_keeps_ending_attention_view(monkeypatch):
 
     with torch.no_grad(), torch.autocast("cuda", dtype=z.dtype):
         block.tri_att_end.mha.linear_o.weight.normal_(std=0.02)
-        block.tri_att_end.mha.inference_triangle_backend = "triton"
         monkeypatch.setattr(block.tri_att_end, "add_residual", check_layout)
         block(None, z, pz, p, mask, chunk_size=32, inplace_safe=True)
     assert seen
 
 
-@pytest.mark.parametrize("backend", ["default", "triton"])
-def test_transpose_cuda_downstream_layout(backend):
+@pytest.mark.parametrize("use_triton", [False, True])
+def test_transpose_cuda_downstream_layout(monkeypatch, use_triton):
     if not torch.cuda.is_available() or torch.cuda.get_device_capability()[0] < 8:
         pytest.skip("Requires CUDA SM80 or newer")
+    from cryozeta.kernels import triattn_triton
+
     torch.manual_seed(83)
     n = 259
     z = torch.randn(n, n, 128, device="cuda", dtype=torch.bfloat16)
     mask = torch.rand(n, n, device="cuda") > 0.2
     layer = TriangleAttention(128, 32, 4).cuda().eval()
-    layer.mha.inference_triangle_backend = backend
+    if not use_triton:
+        monkeypatch.setattr(triattn_triton, "try_triangle", lambda *a, **kw: None)
+    backend = "triton" if use_triton else "pytorch"
     with torch.no_grad(), torch.autocast("cuda", dtype=z.dtype):
         layer.mha.linear_o.weight.normal_(std=0.02)
         view = z.transpose(0, 1)

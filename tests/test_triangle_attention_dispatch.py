@@ -58,11 +58,11 @@ def test_triangle_cuda_dispatch_preserves_batched_mask_and_bias(
         calls.append(True)
         return result
 
-    monkeypatch.setattr(triattn_triton, "try_triangle", trace)
     with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
         layer.mha.linear_o.weight.normal_(std=32**-0.5)
+        monkeypatch.setattr(triattn_triton, "try_triangle", lambda *a, **kw: None)
         expected = layer(x, mask, chunk_size=chunk_size)
-        layer.mha.inference_triangle_backend = "triton"
+        monkeypatch.setattr(triattn_triton, "try_triangle", trace)
         actual = layer(
             x, mask, chunk_size=chunk_size, inplace_safe=chunk_size is not None
         )
@@ -93,11 +93,11 @@ def test_triangle_attention_row_chunk_dispatches_beyond_4096(monkeypatch):
         launches.append(True)
         return result
 
-    monkeypatch.setattr(triattn_triton, "try_triangle", trace)
     with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
         layer.linear_o.weight.normal_(std=16**-0.5)
+        monkeypatch.setattr(triattn_triton, "try_triangle", lambda *a, **kw: None)
         expected = layer(x, x, [keep, bias], triangle_mask_is_raw=True)
-        layer.inference_triangle_backend = "triton"
+        monkeypatch.setattr(triattn_triton, "try_triangle", trace)
         actual = layer(x, x, [keep, bias], triangle_mask_is_raw=True)
     assert launches == [True]
     torch.testing.assert_close(actual, expected, atol=0.006, rtol=0.025)

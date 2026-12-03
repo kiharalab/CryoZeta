@@ -12,19 +12,24 @@ map-fit score. To include confidence outputs, set
 `--infer_setting.use_confidence_head true` on `cryozeta-inference` or
 `cryozeta-cycle-predict`.
 
-## Backend options
+## Backend dispatch
 
-The defaults work with both standard and staged inference. If you explicitly
-need PyTorch triangle attention, pass
-`--infer_setting.triangle_attention_backend default`. Backend changes can
-affect numerical results and fitted rankings.
-
-Advanced users can opt in to the bundled FlashPairformer kernels with
-`--infer_setting.triangle_attention_backend fpf_k2b` or
-`--infer_setting.use_fpf_trimul true`. These options apply to eligible BF16
-inputs. Other inputs use the fallback implementation.
+Both standard and staged inference automatically dispatch eligible SM80+ CUDA
+trunk operations (triangle attention, triangle multiplicative updates, outer
+product mean, inter-multiplicative updates, point-residue attention and
+transitions, pair/single transitions, and BF16 single attention pair bias) to
+project-owned Triton kernels, falling back to PyTorch for training, autograd,
+CPU, or unsupported inputs. Diffusion conditioning and denoising remain FP32
+with autocast disabled.
 
 ## Upgrading to 0.2.0
 
-Use a supported CUDA 12.8 or 13.2 environment. Remove `--use_cuequivariance_*`
-and `--use_opm_tilelang` options from older launch commands.
+Use a supported CUDA 12.8 or 13.2 environment. Remove legacy backend selector
+flags (`--use_cuequivariance_*`, `--use_opm_tilelang`,
+`--infer_setting.triangle_attention_backend`, `--infer_setting.use_fpf_trimul`,
+`--infer_setting.use_biokernels_trimul`, `--infer_setting.use_triton_trimul`,
+`--infer_setting.use_triton_opm_projection`,
+`--infer_setting.use_tiled_opm_projection`,
+`--infer_setting.use_triton_pair_bias`,
+`--infer_setting.use_triton_triangle_pair_bias`, and
+`--infer_setting.use_triton_point_residue`) from older launch commands.

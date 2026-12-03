@@ -59,10 +59,11 @@ def test_empairformer_runs_both_fused_updates_in_order(monkeypatch, mask_dtype):
         for module in updates:
             module.linear_z.weight.normal_(std=0.03)
             module.layer_norm_out.bias.normal_(std=0.1)
-            module.use_triton_output = False
+        monkeypatch.setattr(
+            kernels, "try_inter_multiplicative_update", lambda *a, **kw: None
+        )
         _, _, expected, _ = block(None, z, pz.clone(), p, mask, inplace_safe=True)
-        for module in updates:
-            module.use_triton_output = True
+        monkeypatch.setattr(kernels, "try_inter_multiplicative_update", spy)
         actual_input = pz.clone()
         _, _, actual, _ = block(None, z, actual_input, p, mask, inplace_safe=True)
         assert actual.data_ptr() == actual_input.data_ptr()

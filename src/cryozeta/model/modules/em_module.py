@@ -140,10 +140,6 @@ class PointResidueTransition(MSATransition):
                 dimension
         """
         super().__init__(c_pz, n)
-        # Withheld from default qualification pending resolution of the pre-existing
-        # test_triton_relu_transition.py tiny-M (M=26, width=256) pointwise gate
-        # conflict with SM120 CUDA 13.2 cublasLt Split-K BF16 addmm reduction.
-        self.use_triton = False
 
     def forward(
         self,
@@ -152,8 +148,7 @@ class PointResidueTransition(MSATransition):
         chunk_size: int | None = None,
     ) -> torch.Tensor:
         if (
-            self.use_triton
-            and not self.training
+            not self.training
             and not torch.is_grad_enabled()
             and not torch.compiler.is_compiling()
             and m.is_cuda
@@ -184,8 +179,7 @@ class PointResidueTransition(MSATransition):
         inplace_safe: bool = False,
     ) -> torch.Tensor:
         if (
-            self.use_triton
-            and inplace_safe
+            inplace_safe
             and not self.training
             and not torch.is_grad_enabled()
             and not torch.compiler.is_compiling()
@@ -230,7 +224,6 @@ class ResidueRowAttentionWithPairBias(MSAAttention):
                 A very large number
         """
         super().__init__(c_pz, c_hidden, no_heads, pair_bias=True, c_z=c_z, inf=inf)
-        self.use_triton = True
 
     def forward(
         self,
@@ -247,8 +240,7 @@ class ResidueRowAttentionWithPairBias(MSAAttention):
         _checkpoint_chunks: bool | None = None,
     ) -> torch.Tensor:
         if (
-            self.use_triton
-            and not self.training
+            not self.training
             and not use_lma
             and not use_flash
             and _chunk_logits is None
@@ -292,8 +284,7 @@ class ResidueRowAttentionWithPairBias(MSAAttention):
         inplace_safe: bool = False,
     ) -> torch.Tensor:
         if (
-            self.use_triton
-            and inplace_safe
+            inplace_safe
             and not self.training
             and not use_lma
             and not torch.is_grad_enabled()
@@ -349,7 +340,6 @@ class PointColumnAttentionWithPairBias(nn.Module):
         self.c_hidden = c_hidden
         self.no_heads = no_heads
         self.inf = inf
-        self.use_triton = True
         self.column_att = MSAAttention(
             c_in=c_pz,
             c_hidden=c_hidden,
@@ -383,8 +373,7 @@ class PointColumnAttentionWithPairBias(nn.Module):
                 cost of slower execution. Chunking is not performed by default.
         """
         if (
-            self.use_triton
-            and not self.training
+            not self.training
             and not use_lma
             and not use_flash
             and not torch.is_grad_enabled()
@@ -434,8 +423,7 @@ class PointColumnAttentionWithPairBias(nn.Module):
         inplace_safe: bool = False,
     ) -> torch.Tensor:
         if (
-            self.use_triton
-            and inplace_safe
+            inplace_safe
             and not self.training
             and not use_lma
             and not torch.is_grad_enabled()
@@ -486,7 +474,6 @@ class InterMultiplicativeUpdate(nn.Module):
         self.c_hidden = c_hidden
         self.c_pz = c_pz
         self._outcomming = _outcomming
-        self.use_triton_output = True
 
         # define initial projection linear layers
         self.linear_l_p = Linear(
@@ -533,8 +520,7 @@ class InterMultiplicativeUpdate(nn.Module):
             [*, N_point, N_res, C_pz] update or updated residual.
         """
         if (
-            self.use_triton_output
-            and not self.training
+            not self.training
             and not torch.is_grad_enabled()
             and not torch.compiler.is_compiling()
             and z.is_cuda

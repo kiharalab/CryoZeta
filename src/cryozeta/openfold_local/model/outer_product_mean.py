@@ -43,8 +43,6 @@ class OuterProductMean(nn.Module):
         self.c_z = c_z
         self.c_hidden = c_hidden
         self.eps = eps
-        self.use_triton_projection = True
-        self.use_tiled_projection = False
 
         self.layer_norm = nn.LayerNorm(c_m)
         self.linear_1 = Linear(c_m, c_hidden)

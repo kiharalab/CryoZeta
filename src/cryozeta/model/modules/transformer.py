@@ -62,7 +62,6 @@ class AttentionPairBias(nn.Module):
         assert c_a % n_heads == 0
         self.n_heads = n_heads
         self.has_s = has_s
-        self.use_triton_pair_bias = True
         if has_s:
             # Line2
             self.layernorm_a = AdaptiveLayerNorm(c_a=c_a, c_s=c_s)
@@ -182,8 +181,7 @@ class AttentionPairBias(nn.Module):
 
     def _uses_triton(self, x: torch.Tensor) -> bool:
         return (
-            self.use_triton_pair_bias
-            and not self.training
+            not self.training
             and x.is_cuda
             and not torch.is_grad_enabled()
             and not torch.compiler.is_compiling()

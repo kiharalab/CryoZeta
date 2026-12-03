@@ -114,7 +114,6 @@ class TriangleMultiplicativeUpdate(BaseTriangleMultiplicativeUpdate):
                 Hidden channel dimension
         """
         super().__init__(c_z=c_z, c_hidden=c_hidden, _outgoing=_outgoing)
-        self.use_triton_trimul = True
 
         self.linear_a_p = Linear(self.c_z, self.c_hidden)
         self.linear_a_g = Linear(self.c_z, self.c_hidden, init="gating")
@@ -409,18 +408,10 @@ class TriangleMultiplicativeUpdate(BaseTriangleMultiplicativeUpdate):
         Returns:
             [*, N_res, N_res, C_z] output tensor
         """
-        if getattr(self, "use_fpf_trimul", False) and not self.training:
-            from cryozeta.third_party.fpf import try_trimul
-
-            result = try_trimul(
-                self, z, mask, residual=inplace_safe and _add_with_inplace
-            )
-            if result is not None:
-                return result
-
         if (
-            getattr(self, "use_triton_trimul", False)
-            and not self.training
+            not self.training
+            and not torch.is_grad_enabled()
+            and not torch.compiler.is_compiling()
             and z.is_cuda
         ):
             from cryozeta.kernels.trimul_triton import try_trimul
@@ -434,25 +425,6 @@ class TriangleMultiplicativeUpdate(BaseTriangleMultiplicativeUpdate):
             )
             if result is not None:
                 return result
-
-        if (
-            getattr(self, "use_biokernels_trimul", False)
-            and not self.training
-            and z.is_cuda
-        ):
-            try:
-                from cryozeta.kernels.trimul_triton import try_tiled_trimul
-            except (ImportError, OSError):
-                pass
-            else:
-                result = try_tiled_trimul(
-                    self,
-                    z,
-                    mask,
-                    residual=inplace_safe and _add_with_inplace,
-                )
-                if result is not None:
-                    return result
 
         if inplace_safe:
             x = self._inference_forward(

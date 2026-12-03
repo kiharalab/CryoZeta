@@ -586,29 +586,24 @@ class Attention(nn.Module):
         if biases is None:
             biases = []
 
-        backend = "default"
-        if (
+        use_triton = (
             triangle_mask_is_raw
-            and not (self.training or use_lma or use_flash or torch.is_grad_enabled())
+            and not (
+                self.training
+                or use_lma
+                or use_flash
+                or torch.is_grad_enabled()
+                or torch.compiler.is_compiling()
+            )
             and q_x.is_cuda
-        ):
-            backend = getattr(self, "inference_triangle_backend", "default")
-        q, k, v = self._prep_qkv(q_x, kv_x, apply_scale=backend != "fpf_k2b")
-
-        if backend == "fpf_k2b":
-            from cryozeta.third_party.fpf import try_k2b
-
-            o = try_k2b(q, k, v, biases[1], biases[0])
-            if o is not None:
-                del q, k, v
-                return self._wrap_up(o.transpose(-2, -3), q_x)
-            q /= math.sqrt(self.c_hidden)
+        )
+        q, k, v = self._prep_qkv(q_x, kv_x, apply_scale=True)
 
         if triangle_mask_is_raw:
             mask_bias = triangle_mask_bias(biases[0], q_x, getattr(self, "inf", 1e9))
             biases = [mask_bias, biases[1]]
 
-        if backend == "triton":
+        if use_triton:
             try:
                 from cryozeta.kernels.triattn_triton import try_triangle
             except (ImportError, OSError):

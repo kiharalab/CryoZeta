@@ -14,9 +14,7 @@ def test_intermul_cpu_fallback_exact(outgoing):
     )
     with torch.no_grad():
         module.linear_z.weight.normal_(std=0.02)
-        module.use_triton_output = False
-        expected = module(z, p, residual=residual.clone(), inplace_safe=True)
-        module.use_triton_output = True
+        expected = residual + module(z, p)
         actual = module(z, p, residual=residual, inplace_safe=True)
     assert actual is residual
     assert torch.equal(actual, expected)
@@ -53,14 +51,14 @@ def test_intermul_default_triton_matches_reference_bf16(
         launches.append(outgoing)
         return orig(*args, **kwargs)
 
-    monkeypatch.setattr(kernels, "try_inter_multiplicative_update", spy)
-
     with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
         for projection in (module.linear_l_g, module.linear_r_g, module.linear_z):
             projection.weight.normal_(std=0.02)
-        module.use_triton_output = False
+        monkeypatch.setattr(
+            kernels, "try_inter_multiplicative_update", lambda *a, **kw: None
+        )
         expected = module(z, p, mask, residual=residual.clone(), inplace_safe=True)
-        module.use_triton_output = True
+        monkeypatch.setattr(kernels, "try_inter_multiplicative_update", spy)
         version = residual._version
         actual = module(z, p, mask, residual=residual, inplace_safe=True)
     assert launches == [outgoing]
@@ -72,9 +70,13 @@ def test_intermul_default_triton_matches_reference_bf16(
 
 
 @pytest.mark.parametrize("outgoing", [False, True])
-def test_intermul_default_triton_matches_reference_fp32_and_non_inplace(outgoing):
+def test_intermul_default_triton_matches_reference_fp32_and_non_inplace(
+    monkeypatch, outgoing
+):
     if not torch.cuda.is_available() or torch.cuda.get_device_capability()[0] < 8:
         pytest.skip("Requires CUDA SM80 or newer")
+    from cryozeta.kernels import point_residue_triton as kernels
+
     torch.manual_seed(33)
     module = (
         InterMultiplicativeUpdate(64, 64, 64, 128, _outcomming=outgoing).cuda().eval()
@@ -82,11 +84,14 @@ def test_intermul_default_triton_matches_reference_fp32_and_non_inplace(outgoing
     z = torch.randn(37, 37, 64, device="cuda", dtype=torch.float32)
     p = torch.randn(29, 29, 64, device="cuda", dtype=torch.float32)
     mask = (torch.rand(37, 37, device="cuda") > 0.2).float()
+    orig = kernels.try_inter_multiplicative_update
     with torch.no_grad():
         for projection in (module.linear_l_g, module.linear_r_g, module.linear_z):
             projection.weight.normal_(std=0.02)
-        module.use_triton_output = False
+        monkeypatch.setattr(
+            kernels, "try_inter_multiplicative_update", lambda *a, **kw: None
+        )
         expected = module(z, p, mask)
-        module.use_triton_output = True
+        monkeypatch.setattr(kernels, "try_inter_multiplicative_update", orig)
         actual = module(z, p, mask)
     torch.testing.assert_close(actual, expected, rtol=1e-4, atol=1e-4)

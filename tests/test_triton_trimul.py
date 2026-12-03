@@ -96,7 +96,6 @@ def test_streamed_bf16_trimul(layer, masked, monkeypatch):
     def unexpected_reference(*args, **kwargs):
         pytest.fail("TriangleMultiplicativeUpdate fell back to PyTorch")
 
-    assert module.use_triton_trimul is True
     with torch.autocast("cuda", dtype=torch.bfloat16):
         expected = _reference(module, z, mask)
         monkeypatch.setattr(module, "_combine_projections", unexpected_reference)
@@ -120,10 +119,12 @@ def test_streamed_bf16_trimul(layer, masked, monkeypatch):
     "layer", [TriangleMultiplicationOutgoing, TriangleMultiplicationIncoming]
 )
 @torch.no_grad()
-def test_tiled_trimul_dispatches_on_sm80_or_newer(layer, monkeypatch):
+def test_tiled_trimul_experimental_helper_on_sm80_or_newer(layer):
     if not torch.cuda.is_available() or torch.cuda.get_device_capability()[0] < 8:
         pytest.skip("Requires an NVIDIA GPU with BF16 Tensor Cores (SM80+)")
     pytest.importorskip("triton")
+    from cryozeta.kernels.trimul_triton import try_tiled_trimul
+
     module = layer(128, 128).eval().cuda()
     generator = torch.Generator(device="cuda").manual_seed(23)
     module.linear_z.weight.normal_(std=128**-0.5, generator=generator)
@@ -132,15 +133,10 @@ def test_tiled_trimul_dispatches_on_sm80_or_newer(layer, monkeypatch):
     )
     mask = torch.rand(129, 129, device="cuda", generator=generator) > 0.25
 
-    def unexpected_fallback(*args, **kwargs):
-        pytest.fail("Tiled triangle multiplication fell back on an SM80+ device")
-
     with torch.autocast("cuda", dtype=torch.bfloat16):
         expected = z + _reference(module, z, mask)
-        module.use_triton_trimul = False
-        module.use_biokernels_trimul = True
-        monkeypatch.setattr(module, "_inference_forward", unexpected_fallback)
-        result = module(z, mask, inplace_safe=True, _add_with_inplace=True)
+        result = try_tiled_trimul(module, z, mask, residual=True)
+        assert result is not None
     delta = result.float() - expected.float()
     assert delta.norm() / expected.float().norm() < 0.003
     assert delta.abs().max() <= 0.0625

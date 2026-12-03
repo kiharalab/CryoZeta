@@ -315,43 +315,22 @@ def build_arg_str(
     n_sample: int,
     n_step: int,
     num_dl_workers: int,
-    triangle_attention_backend: str = "triton",
-    use_fpf_trimul: str = "false",
     use_triton_confidence_transition: str = "false",
     use_confidence_head: str = "false",
     transition_chunk_budget_mib: int = 0,
-    use_biokernels_trimul: str = "true",
-    use_triton_opm_projection: str = "false",
-    use_tiled_opm_projection: str = "false",
-    use_triton_point_residue: str = "false",
     use_triton_msa_weighted_averaging: str = "false",
     use_triton_pair_recycling: str = "false",
-    use_triton_pair_bias: str = "false",
-    use_triton_triangle_pair_bias: str = "false",
-    use_triton_trimul: str = "false",
 ) -> str:
     parts: list[str] = []
     parts += ["--seeds", str(seeds)]
     parts += ["--load_checkpoint_path", str(checkpoint)]
     parts += ["--dump_dir", str(dump_dir)]
     parts += ["--input_json_path", str(input_json)]
-    parts += ["--infer_setting.triangle_attention_backend", triangle_attention_backend]
-    parts += ["--infer_setting.use_fpf_trimul", use_fpf_trimul]
-    parts += ["--infer_setting.use_triton_trimul", use_triton_trimul]
-    parts += ["--infer_setting.use_biokernels_trimul", use_biokernels_trimul]
-    parts += ["--infer_setting.use_triton_opm_projection", use_triton_opm_projection]
-    parts += ["--infer_setting.use_tiled_opm_projection", use_tiled_opm_projection]
-    parts += ["--infer_setting.use_triton_point_residue", use_triton_point_residue]
     parts += [
         "--infer_setting.use_triton_msa_weighted_averaging",
         use_triton_msa_weighted_averaging,
     ]
     parts += ["--infer_setting.use_triton_pair_recycling", use_triton_pair_recycling]
-    parts += ["--infer_setting.use_triton_pair_bias", use_triton_pair_bias]
-    parts += [
-        "--infer_setting.use_triton_triangle_pair_bias",
-        use_triton_triangle_pair_bias,
-    ]
     parts += ["--infer_setting.use_confidence_head", use_confidence_head]
     parts += [
         "--infer_setting.transition_chunk_budget_mib",
@@ -391,17 +370,8 @@ def run_stage(
         n_sample=int(args.sample_N_sample),
         n_step=int(args.sample_N_step),
         num_dl_workers=int(args.num_dl_workers),
-        triangle_attention_backend=args.triangle_attention_backend,
-        use_fpf_trimul=args.use_fpf_trimul,
-        use_biokernels_trimul=args.use_biokernels_trimul,
-        use_triton_opm_projection=args.use_triton_opm_projection,
-        use_tiled_opm_projection=args.use_tiled_opm_projection,
-        use_triton_point_residue=args.use_triton_point_residue,
         use_triton_msa_weighted_averaging=args.use_triton_msa_weighted_averaging,
         use_triton_pair_recycling=args.use_triton_pair_recycling,
-        use_triton_pair_bias=args.use_triton_pair_bias,
-        use_triton_triangle_pair_bias=args.use_triton_triangle_pair_bias,
-        use_triton_trimul=args.use_triton_trimul,
         use_confidence_head=args.use_confidence_head,
         transition_chunk_budget_mib=args.transition_chunk_budget_mib,
         use_triton_confidence_transition=args.use_triton_confidence_transition,
@@ -708,28 +678,14 @@ def parse_args() -> argparse.Namespace:
     )
     p.add_argument("--use_deepspeed_evo_attention", default="false")
     p.add_argument(
-        "--infer_setting.triangle_attention_backend",
-        dest="triangle_attention_backend",
-        choices=("default", "triton", "fpf_k2b"),
-        default="triton",
-    )
-    p.add_argument(
         "--infer_setting.transition_chunk_budget_mib",
         dest="transition_chunk_budget_mib",
         type=int,
         default=0,
     )
     for name in (
-        "use_fpf_trimul",
-        "use_triton_trimul",
-        "use_biokernels_trimul",
-        "use_triton_opm_projection",
-        "use_tiled_opm_projection",
-        "use_triton_point_residue",
         "use_triton_msa_weighted_averaging",
         "use_triton_pair_recycling",
-        "use_triton_pair_bias",
-        "use_triton_triangle_pair_bias",
         "use_confidence_head",
         "use_triton_confidence_transition",
     ):
@@ -737,7 +693,7 @@ def parse_args() -> argparse.Namespace:
             f"--infer_setting.{name}",
             dest=name,
             choices=("true", "false"),
-            default="true" if name == "use_biokernels_trimul" else "false",
+            default="false",
         )
     p.add_argument("--num_dl_workers", type=int, default=1)
     p.add_argument("--crop.sample_index", dest="crop_sample_index", type=int, default=0)

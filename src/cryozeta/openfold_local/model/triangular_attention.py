@@ -41,7 +41,6 @@ class TriangleAttention(nn.Module):
         self.no_heads = no_heads
         self.starting = starting
         self.inf = inf
-        self.use_triton_pair_bias = False
 
         self.layer_norm = LayerNorm(self.c_in)
 
@@ -57,7 +56,6 @@ class TriangleAttention(nn.Module):
             x.is_cuda
             and not (self.training or use_lma or torch.is_grad_enabled())
             and not torch.compiler.is_compiling()
-            and getattr(self.mha, "inference_triangle_backend", "default") == "triton"
         )
 
     @torch.jit.ignore
@@ -118,7 +116,6 @@ class TriangleAttention(nn.Module):
             inplace_safe
             and self._uses_triton(x, use_lma)
             and (dropout is None or not dropout.training)
-            and not self.use_triton_pair_bias
         ):
             from cryozeta.kernels.point_residue_attn_triton import (
                 try_triangle_attention_fused,
@@ -129,21 +126,6 @@ class TriangleAttention(nn.Module):
             )
             if fused is not None:
                 return fused
-        if (
-            inplace_safe
-            and self.use_triton_pair_bias
-            and not self.training
-            and not torch.is_grad_enabled()
-            and not torch.compiler.is_compiling()
-            and (dropout is None or not dropout.training)
-            and chunk_size is not None
-            and chunk_size > 0
-            and x.is_cuda
-            and (x.ndim == 3 or (x.ndim == 4 and x.size(0) == 1))
-            and (mask is None or mask.shape == x.shape[:-1])
-            and self._try_add_streamed_residual_(x, mask, chunk_size, use_lma)
-        ):
-            return x
         update = self(
             x,
             mask=mask,
@@ -154,42 +136,6 @@ class TriangleAttention(nn.Module):
         if dropout is not None:
             update = dropout(update)
         return add(x, update, inplace=inplace_safe)
-
-    def _try_add_streamed_residual_(self, x, mask, chunk_size, use_lma) -> bool:
-        from cryozeta.kernels.pair_bias_triton import try_project_pair_bias
-
-        if x.ndim == 4:
-            x = x.squeeze(0)
-            mask = None if mask is None else mask.squeeze(0)
-        if not self.starting:
-            x = x.transpose(-2, -3)
-            mask = None if mask is None else mask.transpose(-1, -2)
-        if not (x.is_contiguous() or x.transpose(-2, -3).is_contiguous()):
-            return False
-        if x.size(0) != x.size(1):
-            return False
-        bias = try_project_pair_bias(x, self.layer_norm, self.linear)
-        if bias is None:
-            return False
-        bias = bias.unsqueeze(0)
-        if mask is None:
-            mask = x.new_ones((1, x.size(-2))).expand(x.shape[:-1])
-
-        # Bias is fixed from the original x. Each attention row then reads only
-        # its own normalized inputs, so it is safe to overwrite completed rows.
-        for start in range(0, x.size(0), chunk_size):
-            rows = slice(start, start + chunk_size)
-            normalized = self.layer_norm(x[rows])
-            update = self.mha(
-                q_x=normalized,
-                kv_x=normalized,
-                biases=[mask[rows, None, None, :], bias],
-                triangle_mask_is_raw=True,
-                use_lma=use_lma,
-            )
-            x[rows].add_(update.to(normalized.dtype))
-            del normalized, update
-        return True
 
     def forward(
         self,

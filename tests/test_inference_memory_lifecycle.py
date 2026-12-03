@@ -10,10 +10,7 @@ from cryozeta.configs import parse_configs
 from cryozeta.configs.configs_base import configs as base_configs
 from cryozeta.configs.configs_data import data_configs
 from cryozeta.model.cryozeta import CryoZeta
-from cryozeta.model.modules.transformer import AttentionPairBias
-from cryozeta.openfold_local.model.outer_product_mean import OuterProductMean
 from cryozeta.openfold_local.model.primitives import Attention, _attention
-from cryozeta.openfold_local.model.triangular_attention import TriangleAttention
 from cryozeta.runner import inference
 from cryozeta.runner.inference import InferenceRunner
 
@@ -64,44 +61,39 @@ def test_runner_allocates_diffusion_on_cpu(monkeypatch, confidence):
         assert head.weight.device.type == ("meta" if confidence else "cpu")
 
 
-@pytest.mark.parametrize(
-    "arg_str,expected_triangle,expected_single",
-    [
-        (" ", False, True),
-        ("--infer_setting.use_triton_pair_bias false", False, False),
-        ("--infer_setting.use_triton_triangle_pair_bias true", True, True),
-    ],
-)
-def test_triangle_streaming_is_independent_of_single_attention_bias(
-    arg_str, expected_triangle, expected_single
-):
-    configs = parse_configs(
+def test_experimental_msa_and_recycling_remain_opt_in():
+    default_cfg = parse_configs(
         {**base_configs, "data": data_configs},
-        arg_str=arg_str,
+        arg_str=" ",
         fill_required_with_null=True,
     )
-    with torch.device("meta"):
-        model = CryoZeta(configs)
-    triangle = [m for m in model.modules() if isinstance(m, TriangleAttention)]
-    single = [m for m in model.modules() if isinstance(m, AttentionPairBias)]
-    assert triangle and single
-    assert all(m.use_triton_pair_bias is expected_triangle for m in triangle)
-    assert all(m.use_triton_pair_bias is expected_single for m in single)
-
-
-@pytest.mark.parametrize("tiled", [False, True])
-def test_opm_tiling_requires_opt_in(tiled):
-    configs = parse_configs(
+    opt_in_cfg = parse_configs(
         {**base_configs, "data": data_configs},
-        arg_str="--infer_setting.use_tiled_opm_projection true" if tiled else " ",
+        arg_str=(
+            "--infer_setting.use_triton_msa_weighted_averaging true "
+            "--infer_setting.use_triton_pair_recycling true"
+        ),
         fill_required_with_null=True,
     )
+    assert not default_cfg.infer_setting.use_triton_msa_weighted_averaging
+    assert not default_cfg.infer_setting.use_triton_pair_recycling
+    assert opt_in_cfg.infer_setting.use_triton_msa_weighted_averaging
+    assert opt_in_cfg.infer_setting.use_triton_pair_recycling
     with torch.device("meta"):
-        model = CryoZeta(configs)
-    modules = [m for m in model.modules() if isinstance(m, OuterProductMean)]
-    assert modules
-    assert all(m.use_tiled_projection is tiled for m in modules)
-    assert all(m.use_triton_projection for m in modules)
+        model_default = CryoZeta(default_cfg)
+        model_opt_in = CryoZeta(opt_in_cfg)
+    from cryozeta.model.modules.empairformer import MSAPairWeightedAveraging
+
+    assert all(
+        not m.use_triton
+        for m in model_default.msa_module.modules()
+        if isinstance(m, MSAPairWeightedAveraging)
+    )
+    assert all(
+        m.use_triton
+        for m in model_opt_in.msa_module.modules()
+        if isinstance(m, MSAPairWeightedAveraging)
+    )
 
 
 @pytest.mark.parametrize("cycles", [1, 4])
