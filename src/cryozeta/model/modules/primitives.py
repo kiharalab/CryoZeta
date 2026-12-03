@@ -153,7 +153,6 @@ class Transition(nn.Module):
             and not torch.is_grad_enabled()
             and not torch.compiler.is_compiling()
             and x.is_contiguous()
-            and not self.inference_chunk_budget_bytes
             and self.inference_hidden_budget_bytes is None
         ):
             return self(x, _add_residual=True)
@@ -181,23 +180,6 @@ class Transition(nn.Module):
             other_dims = x.shape[:-1]
             dim_size = x.shape[-1]
             size = x.shape[-2]
-            use_bf16_chunks = (
-                x.shape == (1980, 1980, 128)
-                and self.n == 4
-                and x.is_cuda
-                and x.dtype == torch.bfloat16
-                and x.is_contiguous()
-                and x.storage_offset() == 0
-                and not torch.is_grad_enabled()
-                and not torch.compiler.is_compiling()
-                and torch.is_autocast_enabled("cuda")
-                and torch.get_autocast_dtype("cuda") == torch.bfloat16
-                and torch.__version__ == "2.15.0+cu132"
-                and torch.backends.cuda.preferred_blas_library().name == "Cublas"
-                and torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction
-                is True
-                and torch.cuda.get_device_capability(x.device)[0] >= 8
-            )
             confidence_budget = self.inference_hidden_budget_bytes
             chunk_budget = getattr(self, "inference_chunk_budget_bytes", 0)
             eager_cuda = (
@@ -215,20 +197,24 @@ class Transition(nn.Module):
             )
             use_chunked_fusion = (
                 getattr(self, "inference_use_chunked_triton", True)
-                and chunk_budget > 0
+                and not use_confidence_fusion
                 and eager_cuda
                 and x.is_contiguous()
             )
-            x = x.reshape(-1, dim_size)
+            x_2d = x.reshape(-1, dim_size)
             if use_confidence_fusion or use_chunked_fusion:
                 try:
                     from cryozeta.kernels.transition_triton import try_fused_transition
                 except (ImportError, OSError):
                     pass
                 else:
-                    triton_budget = None if use_confidence_fusion else chunk_budget
+                    triton_budget = (
+                        None
+                        if use_confidence_fusion
+                        else (chunk_budget or 32 * 1024**2)
+                    )
                     fused = try_fused_transition(
-                        x,
+                        x_2d,
                         self.layernorm1.weight,
                         self.layernorm1.bias,
                         self.linear_no_bias_a.weight,
@@ -236,15 +222,17 @@ class Transition(nn.Module):
                         self.linear_no_bias.weight,
                         self.layernorm1.eps,
                         chunk_budget_bytes=triton_budget,
+                        add_residual_inplace=_add_residual
+                        and not use_confidence_fusion,
                     )
                     if fused is not None:
-                        return fused.reshape(*other_dims, self.c_in)
+                        return (
+                            residual
+                            if (_add_residual and not use_confidence_fusion)
+                            else fused.reshape(*other_dims, self.c_in)
+                        )
             chunk_count = 1 if size < 3200 else 8
-            if use_bf16_chunks:
-                # Four row chunks preserve the measured cuBLAS arithmetic and
-                # bound the two live hidden projections for this pair shape.
-                chunk_count = 4
-            chunks = x.chunk(chunk_count, dim=0)
+            chunks = x_2d.chunk(chunk_count, dim=0)
             if (
                 chunk_budget
                 and eager_cuda
@@ -254,16 +242,16 @@ class Transition(nn.Module):
                 bytes_per_row = (1 + 2 * self.n) * self.c_in * x.element_size()
                 max_rows = max(1, chunk_budget // bytes_per_row)
                 if chunks[0].size(0) > max_rows:
-                    chunks = x.split(max_rows, dim=0)
+                    chunks = x_2d.split(max_rows, dim=0)
             if use_confidence_fusion and confidence_budget is not None:
                 # Each row needs two hidden projections before the gated product.
                 bytes_per_row = 2 * self.n * self.c_in * x.element_size()
                 max_rows = max(1, confidence_budget // bytes_per_row)
                 if chunks[0].size(0) > max_rows:
-                    chunks = x.split(max_rows, dim=0)
-            outputs = x if residual is not None else None
+                    chunks = x_2d.split(max_rows, dim=0)
+            outputs = x_2d if residual is not None else None
             if outputs is None and len(chunks) > 1:
-                outputs = x.new_empty((x.shape[0], self.c_in))
+                outputs = x_2d.new_empty((x_2d.shape[0], self.c_in))
             start = 0
             for chunk in chunks:
                 y = self.layernorm1(chunk)

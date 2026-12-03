@@ -399,6 +399,11 @@ def try_fused_transition(
     )
     if config_key in _failed_configs:
         return None
+    if add_residual_inplace and (
+        (x.is_inference() and not torch.is_inference_mode_enabled())
+        or any(torch._C._overlaps(x, t) for t in (ln_weight, ln_bias, wa, wb, wo))
+    ):
+        return None
     output = x if add_residual_inplace else torch.empty_like(x)
     kp2 = max(32 if dot_dtype == torch.bfloat16 else 16, triton.next_power_of_2(c_in))
     try:
@@ -717,29 +722,39 @@ def _chunked_transition(
 ):
     rows, c_in = x.shape
     h = wa.shape[0]
-    bm, bn, bk = 32, 64, 64
+    bm, bn = 32, 64
+    dn_bm, dn_bn, dn_bk, dn_nw, dn_ns = 32, 64, 64, 4, 1
+    gate_nw, gate_ns = 4, 1
     if dot_dtype == torch.bfloat16:
         shared_limit = torch.cuda.get_device_properties(
             x.device
         ).shared_memory_per_block_optin
-        # The gate keeps one activation tile and both projection tiles across K.
-        # Reserve their shared storage before selecting the widest usable tile.
         row_bytes = kp2 * dot_dtype.itemsize
-        if use_hybrid_bf16 and (64 + 2 * bn) * row_bytes <= shared_limit:
+        if (64 + 2 * bn) * row_bytes <= shared_limit:
             bm = 64
         while bn > 16 and (bm + 2 * bn) * row_bytes > shared_limit:
             bn //= 2
+        if not use_hybrid_bf16 and (bm + 2 * bn) * row_bytes * 2 <= shared_limit:
+            gate_ns = 2
+        if (64 + 128) * 64 * 2 * 2 <= shared_limit:
+            dn_bm, dn_bn, dn_bk, dn_nw, dn_ns = 64, 128, 64, 8, 3
+        else:
+            dn_bm, dn_bn, dn_bk, dn_nw, dn_ns = bm, bn, 64, 4, 1
     bytes_per_row = h * dot_dtype.itemsize
     budget_per_row = bytes_per_row + (c_in * x.element_size() if use_hybrid_bf16 else 0)
     max_rows = max(1, min(budget // budget_per_row, _MAX_GATE_BYTES // bytes_per_row))
-    if max_rows >= bm:
-        max_rows -= max_rows % bm
+    align_bm = max(bm, dn_bm) if not use_hybrid_bf16 else bm
+    if max_rows >= align_bm:
+        max_rows -= max_rows % align_bm
     chunk_rows = min(rows, max_rows)
     gate = torch.empty((chunk_rows, h), device=x.device, dtype=dot_dtype)
+    wa_cast = wa.to(dot_dtype) if wa.dtype != dot_dtype else wa
+    wb_cast = wb.to(dot_dtype) if wb.dtype != dot_dtype else wb
+    wo_cast = wo.to(dot_dtype) if wo.dtype != dot_dtype else wo
     if use_hybrid_bf16:
         ln_weight = ln_weight.to(x.dtype)
         ln_bias = ln_bias.to(x.dtype)
-        down_weight = wo.to(dot_dtype).transpose(0, 1)
+        down_weight = wo_cast.transpose(0, 1)
     for row_start in range(0, rows, chunk_rows):
         count = min(chunk_rows, rows - row_start)
         grid_m = triton.cdiv(count, bm)
@@ -754,8 +769,8 @@ def _chunked_transition(
             source,
             ln_weight,
             ln_bias,
-            wa,
-            wb,
+            wa_cast,
+            wb_cast,
             gate,
             count,
             source_start,
@@ -766,24 +781,27 @@ def _chunked_transition(
             BM=bm,
             BN=bn,
             PRE_NORMALIZED=use_hybrid_bf16,
-            num_stages=1,
+            num_warps=gate_nw,
+            num_stages=gate_ns,
             enable_fp_fusion=not use_hybrid_bf16,
         )
         if use_hybrid_bf16:
             del source
             torch.mm(gate[:count], down_weight, out=output.narrow(0, row_start, count))
             continue
-        _transition_down_kernel[(grid_m, triton.cdiv(c_in, bn))](
+        _transition_down_kernel[(triton.cdiv(count, dn_bm), triton.cdiv(c_in, dn_bn))](
             gate,
-            wo,
+            wo_cast,
             output,
             count,
             row_start,
             CIN=c_in,
             H=h,
-            BM=bm,
-            BN=bn,
-            BK=bk,
+            BM=dn_bm,
+            BN=dn_bn,
+            BK=dn_bk,
             ADD_RESIDUAL=add_residual,
+            num_warps=dn_nw,
+            num_stages=dn_ns,
             enable_fp_fusion=True,
         )

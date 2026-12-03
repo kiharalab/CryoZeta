@@ -28,6 +28,7 @@ def test_budget_dispatches_tiled_transition(monkeypatch, dtype, autocast, c_in, 
     weight_dtype = dtype if not autocast else torch.float32
     layer = Transition(c_in, n).eval().to(device="cuda", dtype=weight_dtype)
     reference = Transition(c_in, n).eval().to(device="cuda", dtype=weight_dtype)
+    reference.inference_use_chunked_triton = False
     bf16 = dtype == torch.bfloat16 or autocast
     with (
         torch.no_grad(),
@@ -113,6 +114,7 @@ def test_hybrid_bf16_transition_preserves_reference_rounding(autocast):
         .eval()
         .to(device="cuda", dtype=torch.float32 if autocast else torch.bfloat16)
     )
+    layer.inference_use_chunked_triton = False
     layer.layernorm1.weight.uniform_(0.9, 1.1)
     layer.layernorm1.bias.normal_(std=0.1)
     layer.linear_no_bias.weight.normal_(std=(n * c_in) ** -0.5)
