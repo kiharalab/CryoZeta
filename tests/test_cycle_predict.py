@@ -26,9 +26,11 @@ def test_stage_args_forward_precision_opt_ins(tmp_path):
     for enabled in ("false", "true"):
         args = build_arg_str(
             **kwargs,
+            support_point_ratio=1.25,
             use_triton_msa_weighted_averaging=enabled,
             use_triton_pair_recycling=enabled,
         ).split()
+        assert args[args.index("--support_point_ratio") + 1] == "1.25"
         for flag in ("use_triton_msa_weighted_averaging", "use_triton_pair_recycling"):
             assert args[args.index(f"--infer_setting.{flag}") + 1] == enabled
         for removed in (

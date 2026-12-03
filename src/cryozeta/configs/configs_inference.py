@@ -19,6 +19,8 @@ from cryozeta.configs.extend_types import (
     RequiredValue,
 )
 
+DEFAULT_SUPPORT_POINT_RATIO = 0.9
+
 inference_configs = {
     "seeds": ListValue([101]),
     "dump_dir": "./output",
@@ -26,6 +28,7 @@ inference_configs = {
     "input_json_path": RequiredValue(str),
     "load_checkpoint_path": RequiredValue(str),
     "num_workers": 0,
+    "support_point_ratio": DEFAULT_SUPPORT_POINT_RATIO,
     "use_msa": True,
     "enable_rna_msa": True,
     "overwrite": False,

@@ -37,6 +37,8 @@ Options:
                       Maximum total polymer residues per inference stage.
                       Chains are packed round-robin across entities so one
                       step models several chains together. Default: 2800
+  --support-point-ratio R
+                      Target EM support points per token in each stage (default: 0.9).
   --checkpoint PATH   CryoZeta checkpoint path.
   --detection-checkpoint PATH
                       CryoZeta detection checkpoint path.
@@ -73,6 +75,7 @@ cli_output_dir=""
 cli_checkpoint=""
 cli_detection_checkpoint=""
 cli_max_residues=""
+support_point_ratio=0.9
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -103,6 +106,9 @@ while [ $# -gt 0 ]; do
         --max-residues-per-stage)
             [ -z "${2:-}" ] && { echo "ERROR: $1 requires an argument" >&2; usage; exit 1; }
             cli_max_residues="$2"; shift 2 ;;
+        --support-point-ratio)
+            [ -z "${2:-}" ] && { echo "ERROR: $1 requires an argument" >&2; usage; exit 1; }
+            support_point_ratio="$2"; shift 2 ;;
         -h|--help)
             usage; exit 0 ;;
         *)
@@ -291,6 +297,7 @@ CUDA_VISIBLE_DEVICES=${gpu_ids} "${PIXI_RUN[@]}" cryozeta-cycle-predict \
     --sample.N_step "${N_step}" \
     --model.N_cycle "${N_cycle}" \
     --max_residues_per_stage "${max_residues_per_stage}" \
+    --support_point_ratio "${support_point_ratio}" \
     --num_dl_workers 1 \
     ${registration_flag}
 

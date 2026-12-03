@@ -12,6 +12,15 @@ map-fit score. To include confidence outputs, set
 `--infer_setting.use_confidence_head true` on `cryozeta-inference` or
 `cryozeta-cycle-predict`.
 
+## EM support points
+
+Inference targets `max(1, floor(N_token × 0.9))` support points and uses all
+available detection points if fewer are present. Staged inference calculates
+the target from each stage’s token count and samples from the points available
+to that stage. Set `--support_point_ratio` on either Python CLI or
+`--support-point-ratio` on either demo launcher to change the ratio. Point-pair
+storage grows quadratically with the selected point count.
+
 ## Backend dispatch
 
 Both standard and staged inference automatically dispatch eligible SM80+ CUDA

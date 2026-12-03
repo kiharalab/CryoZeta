@@ -88,7 +88,10 @@ import torch
 from cryozeta.configs import parse_configs
 from cryozeta.configs.configs_base import configs as configs_base
 from cryozeta.configs.configs_data import data_configs
-from cryozeta.configs.configs_inference import inference_configs
+from cryozeta.configs.configs_inference import (
+    DEFAULT_SUPPORT_POINT_RATIO,
+    inference_configs,
+)
 from cryozeta.data.utils import load_atom_array_npz
 from cryozeta.model.modules.fitting import calculate_query_recall
 from cryozeta.runner.inference import main as inference_main
@@ -315,6 +318,7 @@ def build_arg_str(
     n_sample: int,
     n_step: int,
     num_dl_workers: int,
+    support_point_ratio: float = DEFAULT_SUPPORT_POINT_RATIO,
     use_triton_confidence_transition: str = "false",
     use_confidence_head: str = "false",
     transition_chunk_budget_mib: int = 0,
@@ -326,6 +330,7 @@ def build_arg_str(
     parts += ["--load_checkpoint_path", str(checkpoint)]
     parts += ["--dump_dir", str(dump_dir)]
     parts += ["--input_json_path", str(input_json)]
+    parts += ["--support_point_ratio", str(support_point_ratio)]
     parts += [
         "--infer_setting.use_triton_msa_weighted_averaging",
         use_triton_msa_weighted_averaging,
@@ -370,6 +375,7 @@ def run_stage(
         n_sample=int(args.sample_N_sample),
         n_step=int(args.sample_N_step),
         num_dl_workers=int(args.num_dl_workers),
+        support_point_ratio=args.support_point_ratio,
         use_triton_msa_weighted_averaging=args.use_triton_msa_weighted_averaging,
         use_triton_pair_recycling=args.use_triton_pair_recycling,
         use_confidence_head=args.use_confidence_head,
@@ -675,6 +681,12 @@ def parse_args() -> argparse.Namespace:
             "round-robin across entities; a chain longer than this budget "
             "still gets its own stage."
         ),
+    )
+    p.add_argument(
+        "--support_point_ratio",
+        type=float,
+        default=DEFAULT_SUPPORT_POINT_RATIO,
+        help="Target EM support points per model token in each stage.",
     )
     p.add_argument("--use_deepspeed_evo_attention", default="false")
     p.add_argument(

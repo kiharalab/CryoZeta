@@ -42,6 +42,8 @@ Options:
   --n-sample N        Diffusion samples (default: 5).
   --n-step N          Diffusion steps (default: 20).
   --n-cycle N         Model cycles (default: 10).
+  --support-point-ratio R
+                      Target EM support points per model token (default: 0.9).
   --num-select N      Number of results to combine (default: number of samples).
   --skip-detection    Reuse existing detection results.
   --skip-inference    Reuse existing inference results.
@@ -78,6 +80,7 @@ cli_mask_filter="false"
 N_sample=5
 N_step=20
 N_cycle=10
+support_point_ratio=0.9
 seed=101
 num_select=""
 skip_detection=false
@@ -107,13 +110,14 @@ while [ $# -gt 0 ]; do
         --interp-checkpoint)
             [ -z "${2:-}" ] && { echo "ERROR: $1 requires an argument" >&2; usage; exit 1; }
             cli_interp_checkpoint="$2"; shift 2 ;;
-        --seeds|--n-sample|--n-step|--n-cycle|--num-select)
+        --seeds|--n-sample|--n-step|--n-cycle|--num-select|--support-point-ratio)
             [ -z "${2:-}" ] && { echo "ERROR: $1 requires an argument" >&2; exit 1; }
             case "$1" in
                 --seeds) seed="$2" ;;
                 --n-sample) N_sample="$2" ;;
                 --n-step) N_step="$2" ;;
                 --n-cycle) N_cycle="$2" ;;
+                --support-point-ratio) support_point_ratio="$2" ;;
                 --num-select) num_select="$2" ;;
             esac
             shift 2 ;;
@@ -241,6 +245,7 @@ if [ "$skip_inference" = false ] && [ "$mode" != "cryozeta-interpolate" ]; then
     --sample_diffusion.N_sample "${N_sample}" \
     --sample_diffusion.N_step "${N_step}" \
     --data.num_dl_workers 1 \
+    --support_point_ratio "${support_point_ratio}" \
     --use_interpolation false \
     --use_mask_filter "${use_mask_filter}" \
     --overwrite "${overwrite}"
@@ -258,6 +263,7 @@ if [ "$skip_inference" = false ] && [ "$mode" != "cryozeta" ]; then
     --sample_diffusion.N_sample "${N_sample}" \
     --sample_diffusion.N_step "${N_step}" \
     --data.num_dl_workers 1 \
+    --support_point_ratio "${support_point_ratio}" \
     --use_interpolation true \
     --use_mask_filter "${use_mask_filter}" \
     --overwrite "${overwrite}"

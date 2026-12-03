@@ -25,6 +25,7 @@ from biotite.structure import AtomArray
 from loguru import logger
 from torch.utils.data import DataLoader, Dataset, DistributedSampler
 
+from cryozeta.configs.configs_inference import DEFAULT_SUPPORT_POINT_RATIO
 from cryozeta.data.data_pipeline import DataPipeline
 from cryozeta.data.json_to_feature import SampleDictToFeatures
 from cryozeta.data.msa_featurizer import InferenceMSAFeaturizer
@@ -73,7 +74,9 @@ def _normalize_json_paths(obj: Any, json_dir: Path) -> Any:
     return obj
 
 
-def get_inference_dataloader(configs: Any, skip_names: set[str] | None = None) -> DataLoader:
+def get_inference_dataloader(
+    configs: Any, skip_names: set[str] | None = None
+) -> DataLoader:
     """
     Creates and returns a DataLoader for inference using the InferenceDataset.
 
@@ -93,6 +96,7 @@ def get_inference_dataloader(configs: Any, skip_names: set[str] | None = None) -
         enable_rna_msa=configs.enable_rna_msa,
         em_file_dir=configs.em_file_dir,
         skip_names=skip_names,
+        support_point_ratio=configs.support_point_ratio,
     )
     sampler = DistributedSampler(
         dataset=inference_dataset,
@@ -119,12 +123,15 @@ class InferenceDataset(Dataset):
         enable_rna_msa: bool = True,
         em_file_dir: str = "",
         skip_names: set[str] | None = None,
+        *,
+        support_point_ratio: float = DEFAULT_SUPPORT_POINT_RATIO,
     ) -> None:
         self.input_json_path = input_json_path
         self.dump_dir = dump_dir
         self.use_msa = use_msa
         self.enable_rna_msa = enable_rna_msa
         self.em_file_dir = em_file_dir
+        self.support_point_ratio = support_point_ratio
         self.skip_names = skip_names if skip_names is not None else set()
         json_path = Path(self.input_json_path).expanduser().resolve()
         self.input_json_path = str(json_path)
@@ -152,6 +159,7 @@ class InferenceDataset(Dataset):
         sample2feat = SampleDictToFeatures(
             single_sample_dict,
             em_file_dir=self.em_file_dir,
+            support_point_ratio=self.support_point_ratio,
         )
         features_dict, atom_array, token_array = sample2feat.get_feature_dict()
         features_dict["distogram_rep_atom_mask"] = torch.Tensor(
@@ -259,7 +267,7 @@ class InferenceDataset(Dataset):
         try:
             single_sample_dict = self.inputs[index]
             sample_name = single_sample_dict["name"]
-            
+
             # Skip featurization for entries in skip list
             if sample_name in self.skip_names:
                 logger.info(f"Skipping featurization for {sample_name} (in skip list)")

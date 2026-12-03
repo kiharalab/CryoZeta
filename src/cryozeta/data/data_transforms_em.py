@@ -173,13 +173,18 @@ def make_em_features(
 ) -> FeatureDict:
     """Sample support points from *mrc* and build a feature dictionary."""
 
-    if n_supportpoints == -1:
+    if n_supportpoints == -1 or mrc.ca_data.size(0) <= n_supportpoints:
         support_points = mrc.ca_data
-        mask = torch.ones(mrc.ca_data.size(0), dtype=torch.bool)
+        mask = slice(None)
     else:
         support_points, mask = em_utils.sample_support_points_v2(
             N=n_supportpoints, indices_set=mrc.ca_data
         )
+    logger.info(
+        "EM support points: {} selected from {} detected",
+        support_points.size(0),
+        mrc.ca_data.size(0),
+    )
 
     features: FeatureDict = {
         "cluster": mrc.cluster[mask],
