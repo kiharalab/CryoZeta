@@ -231,7 +231,7 @@ if triton is not None:
         dest = OUT_ptr + ((r_loc * H + h) * L + l_idx)[:, None] * D + d[None, :]
         tl.store(dest, val, mask=valid_m[:, None] & valid_d[None, :])
 
-    @triton.jit(do_not_specialize=["r_start", "L", "L_pad", "mask_sr", "mask_sl"])
+    @triton.jit(do_not_specialize=["r_start", "L", "L_pad", "mask_sr"])
     def _pair_bias_flash_attn_kernel(
         Q_ptr,
         K_ptr,
@@ -251,6 +251,7 @@ if triton is not None:
         BM: tl.constexpr,
         BN: tl.constexpr,
         HAS_MASK: tl.constexpr,
+        ROUND_SCORE_BF16: tl.constexpr,
         PRECISION: tl.constexpr,
     ):
         # Grid: (R_cur, cdiv(L, BM), H) so all R_cur rows share the same
@@ -289,25 +290,35 @@ if triton is not None:
         k_ptrs = K_ptr + rh_base + k_off[:, None].to(tl.int64) * D + d[None, :]
         v_ptrs = V_ptr + rh_base + k_off[:, None].to(tl.int64) * D + d[None, :]
         b_ptrs = bias_base + q_pos[:, None] * l_pad_aligned + k_off[None, :]
+        if HAS_MASK:
+            m_ptrs = mask_row_base + k_off.to(tl.int64) * mask_sl
 
         for k_start in range(0, L, BN):
             k_pos = k_start + k_off
             valid_k = k_pos < L
             k = tl.load(k_ptrs, mask=valid_k[:, None] & valid_d[None, :], other=0.0)
             score = tl.dot(q, tl.trans(k), input_precision=PRECISION)
+            if ROUND_SCORE_BF16:
+                score = score.to(tl.bfloat16).to(tl.float32)
+
+            if HAS_MASK:
+                m_val = tl.load(m_ptrs, mask=valid_k, other=0.0)
+                m_bias = inf_val * (m_val.to(tl.float32) - 1.0)
+                if ROUND_SCORE_BF16:
+                    score = (
+                        (score + m_bias.to(tl.bfloat16).to(tl.float32)[None, :])
+                        .to(tl.bfloat16)
+                        .to(tl.float32)
+                    )
+                else:
+                    score = score + m_bias[None, :]
 
             b = tl.load(b_ptrs, mask=valid_q[:, None] & valid_k[None, :], other=0.0).to(
                 tl.float32
             )
             score = score + b
-
-            if HAS_MASK:
-                m_val = tl.load(
-                    mask_row_base + k_pos.to(tl.int64) * mask_sl,
-                    mask=valid_k,
-                    other=0.0,
-                )
-                score = score + inf_val * (m_val.to(tl.float32) - 1.0)[None, :]
+            if ROUND_SCORE_BF16:
+                score = score.to(tl.bfloat16).to(tl.float32)
 
             score = tl.where(valid_k[None, :], score, -float("inf"))
 
@@ -326,6 +337,8 @@ if triton is not None:
             k_ptrs += BN * D
             v_ptrs += BN * D
             b_ptrs += BN
+            if HAS_MASK:
+                m_ptrs += BN * mask_sl
 
         inv_l = tl.where(l_i > 0.0, 1.0 / l_i, 0.0)
         out = (acc * inv_l[:, None]).to(O_ptr.dtype.element_ty)
@@ -449,6 +462,7 @@ def try_pair_biased_msa_attention(
     *,
     residual: torch.Tensor | None = None,
     inplace_safe: bool = False,
+    round_score_bf16: bool = False,
 ) -> torch.Tensor | None:
     """Run pair-biased MSAAttention (row or transposed column view) in Triton.
 
@@ -551,6 +565,8 @@ def try_pair_biased_msa_attention(
 
     out_dtype = dot_dtype
     # Check if residual can be safely updated in-place (even when strided transpose view).
+    # z is read completely before the chunk loop begins (to project pair_bias), so
+    # residual aliasing z (as in TriangleAttention where m is z) is safe.
     can_inplace = (
         residual is not None
         and inplace_safe
@@ -562,7 +578,7 @@ def try_pair_biased_msa_attention(
         and (not residual.is_inference() or torch.is_inference_mode_enabled())
         and not any(
             torch._C._overlaps(residual, t)
-            for t in (z, *all_params, *((mask,) if mask is not None else ()))
+            for t in (*all_params, *((mask,) if mask is not None else ()))
         )
     )
     # Note: residual MAY alias m (that's the exact normal call: pz += attn(pz, z)!).
@@ -619,7 +635,7 @@ def try_pair_biased_msa_attention(
 
     # Resource-based tile selection.
     if is_bf16:
-        attn_bm = 128 if shared_block >= 65536 else 64
+        attn_bm = 64 if shared_block >= 49152 else 32
         attn_bn = 64 if shared_block >= 49152 else 32
         attn_nw = 4
         attn_ns = 3 if shared_block >= 65536 else 2
@@ -746,6 +762,7 @@ def try_pair_biased_msa_attention(
                 BM=attn_bm,
                 BN=attn_bn,
                 HAS_MASK=mask is not None,
+                ROUND_SCORE_BF16=round_score_bf16 and is_bf16,
                 PRECISION=precision,
                 num_warps=attn_nw,
                 num_stages=attn_ns,
@@ -807,3 +824,81 @@ def try_pair_biased_msa_attention(
     if can_inplace:
         return output
     return residual.add_(output) if inplace_safe else residual + output
+
+
+def try_triangle_attention_fused(
+    module,
+    x: torch.Tensor,
+    mask: torch.Tensor | None = None,
+    *,
+    residual: torch.Tensor | None = None,
+    inplace_safe: bool = False,
+) -> torch.Tensor | None:
+    """Run unbatched (or B=1) TriangleAttention end-to-end in Triton.
+
+    Reuses the bounded-workspace pair-bias projection, fused LayerNorm+QKV,
+    L2-shared online-softmax FlashAttention, fused gating, and strided
+    output/residual kernels for both starting-node and ending-node orientations.
+    """
+    if (
+        triton is None
+        or not x.is_cuda
+        or torch.is_grad_enabled()
+        or torch.compiler.is_compiling()
+        or x.ndim not in (3, 4)
+        or (x.ndim == 4 and x.shape[0] != 1)
+    ):
+        return None
+
+    had_batch = x.ndim == 4
+    x_3d = x.squeeze(0) if had_batch else x
+    res_3d = (
+        None if residual is None else (residual.squeeze(0) if had_batch else residual)
+    )
+    mask_2d = None
+    if mask is not None:
+        if had_batch:
+            if mask.ndim != 3 or mask.shape[0] != 1:
+                return None
+            mask_2d = mask.squeeze(0)
+        else:
+            if mask.ndim != 2:
+                return None
+            mask_2d = mask
+
+    if not module.starting:
+        x_3d = x_3d.transpose(-2, -3)
+        if res_3d is not None:
+            res_3d = res_3d.transpose(-2, -3)
+        if mask_2d is not None:
+            mask_2d = mask_2d.transpose(-1, -2)
+
+    if x_3d.shape[0] != x_3d.shape[1]:
+        return None
+
+    class _TriangleAdapter:
+        pair_bias = True
+        c_in = module.c_in
+        c_z = module.c_in
+        inf = module.inf
+        layer_norm_m = module.layer_norm
+        layer_norm_z = module.layer_norm
+        linear_z = module.linear
+        mha = module.mha
+
+    out = try_pair_biased_msa_attention(
+        _TriangleAdapter(),
+        x_3d,
+        x_3d,
+        mask=mask_2d,
+        residual=res_3d,
+        inplace_safe=inplace_safe,
+        round_score_bf16=True,
+    )
+    if out is None:
+        return None
+    if residual is not None and inplace_safe and out.data_ptr() == res_3d.data_ptr():
+        return residual
+    if not module.starting:
+        out = out.transpose(-2, -3)
+    return out.unsqueeze(0) if had_batch else out

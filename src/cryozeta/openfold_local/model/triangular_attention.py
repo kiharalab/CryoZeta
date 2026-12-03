@@ -116,6 +116,21 @@ class TriangleAttention(nn.Module):
     ) -> torch.Tensor:
         if (
             inplace_safe
+            and self._uses_triton(x, use_lma)
+            and (dropout is None or not dropout.training)
+            and not self.use_triton_pair_bias
+        ):
+            from cryozeta.kernels.point_residue_attn_triton import (
+                try_triangle_attention_fused,
+            )
+
+            fused = try_triangle_attention_fused(
+                self, x, mask=mask, residual=x, inplace_safe=True
+            )
+            if fused is not None:
+                return fused
+        if (
+            inplace_safe
             and self.use_triton_pair_bias
             and not self.training
             and not torch.is_grad_enabled()

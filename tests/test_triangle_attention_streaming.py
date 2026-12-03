@@ -134,3 +134,53 @@ def test_triangle_bias_offline_compile(arch):
         constexprs=constants,
     )
     assert compile(source, target=GPUTarget("cuda", arch, 32)).asm["cubin"]
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires CUDA SM80 or newer")
+@pytest.mark.parametrize("starting", [True, False])
+@pytest.mark.parametrize("transposed_view", [False, True])
+def test_triangle_fused_triton_add_residual_default(
+    monkeypatch, starting, transposed_view
+):
+    if torch.cuda.get_device_capability()[0] < 8:
+        pytest.skip("Requires CUDA SM80 or newer")
+    from cryozeta.kernels import point_residue_attn_triton as prat
+
+    torch.manual_seed(45)
+    n = 131
+    layer = TriangleAttention(128, 32, 4, starting=starting).cuda().eval()
+    pair = torch.randn(n, n, 128, device="cuda", dtype=torch.bfloat16)
+    mask = (torch.rand(n, n, device="cuda") > 0.2).to(torch.bfloat16)
+    launches = []
+    orig = prat.try_triangle_attention_fused
+
+    def spy(*args, **kwargs):
+        launches.append(True)
+        return orig(*args, **kwargs)
+
+    monkeypatch.setattr(prat, "try_triangle_attention_fused", spy)
+
+    with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
+        layer.mha.linear_o.weight.normal_(std=0.04)
+        layer.mha.inference_triangle_backend = "default"
+        x_ref = pair.clone()
+        x_ref_in = x_ref.transpose(-2, -3) if transposed_view else x_ref
+        m_in = mask.transpose(-1, -2) if transposed_view else mask
+        expected = layer.add_residual(x_ref_in, m_in, chunk_size=64, inplace_safe=True)
+        if transposed_view:
+            expected = expected.transpose(-2, -3)
+
+        layer.mha.inference_triangle_backend = "triton"
+        x_act = pair.clone()
+        x_act_in = x_act.transpose(-2, -3) if transposed_view else x_act
+        version = x_act._version
+        actual = layer.add_residual(x_act_in, m_in, chunk_size=64, inplace_safe=True)
+        assert actual.data_ptr() == x_act.data_ptr()
+        assert x_act._version == version + 1
+        if transposed_view:
+            actual = actual.transpose(-2, -3)
+
+    assert launches == [True]
+    delta = actual.float() - expected.float()
+    assert (delta.norm() / expected.float().norm()).item() < 0.005
+    assert delta.abs().max().item() < 0.0625
