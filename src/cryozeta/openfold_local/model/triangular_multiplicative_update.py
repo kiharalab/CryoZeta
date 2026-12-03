@@ -114,6 +114,7 @@ class TriangleMultiplicativeUpdate(BaseTriangleMultiplicativeUpdate):
                 Hidden channel dimension
         """
         super().__init__(c_z=c_z, c_hidden=c_hidden, _outgoing=_outgoing)
+        self.use_triton_trimul = True
 
         self.linear_a_p = Linear(self.c_z, self.c_hidden)
         self.linear_a_g = Linear(self.c_z, self.c_hidden, init="gating")

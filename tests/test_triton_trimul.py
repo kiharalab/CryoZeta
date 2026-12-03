@@ -96,7 +96,7 @@ def test_streamed_bf16_trimul(layer, masked, monkeypatch):
     def unexpected_reference(*args, **kwargs):
         pytest.fail("TriangleMultiplicativeUpdate fell back to PyTorch")
 
-    module.use_triton_trimul = True
+    assert module.use_triton_trimul is True
     with torch.autocast("cuda", dtype=torch.bfloat16):
         expected = _reference(module, z, mask)
         monkeypatch.setattr(module, "_combine_projections", unexpected_reference)
@@ -137,6 +137,7 @@ def test_tiled_trimul_dispatches_on_sm80_or_newer(layer, monkeypatch):
 
     with torch.autocast("cuda", dtype=torch.bfloat16):
         expected = z + _reference(module, z, mask)
+        module.use_triton_trimul = False
         module.use_biokernels_trimul = True
         monkeypatch.setattr(module, "_inference_forward", unexpected_fallback)
         result = module(z, mask, inplace_safe=True, _add_with_inplace=True)

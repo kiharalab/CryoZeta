@@ -66,7 +66,7 @@ model_configs = {
         "use_confidence_head": False,
         "triangle_attention_backend": "triton",
         # Approximate BF16 Triton paths are individually opt-in.
-        "use_triton_trimul": False,
+        "use_triton_trimul": True,
         "use_triton_opm_projection": False,
         "use_tiled_opm_projection": False,
         "use_triton_pair_bias": False,
@@ -75,7 +75,7 @@ model_configs = {
         "use_triton_msa_weighted_averaging": False,
         "use_triton_pair_recycling": False,
         "use_fpf_trimul": False,
-        "use_biokernels_trimul": True,
+        "use_biokernels_trimul": False,
         "transition_chunk_budget_mib": 0,
         "use_triton_confidence_transition": False,
         "lddt_metrics_sparse_enable": GlobalConfigValue("loss_metrics_sparse_enable"),

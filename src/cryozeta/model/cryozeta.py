@@ -131,9 +131,9 @@ class CryoZeta(nn.Module):
         if triangle_backend not in {"default", "triton", "fpf_k2b"}:
             raise ValueError(f"Unknown triangle attention backend: {triangle_backend}")
         use_fpf_trimul = getattr(configs.infer_setting, "use_fpf_trimul", False)
-        use_triton_trimul = getattr(configs.infer_setting, "use_triton_trimul", False)
+        use_triton_trimul = getattr(configs.infer_setting, "use_triton_trimul", True)
         use_biokernels_trimul = getattr(
-            configs.infer_setting, "use_biokernels_trimul", True
+            configs.infer_setting, "use_biokernels_trimul", False
         )
         chunk_budget_mib = getattr(
             configs.infer_setting, "transition_chunk_budget_mib", 0
