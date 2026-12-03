@@ -120,17 +120,20 @@ def autocasting_disable_decorator(disable_casting: bool):
                 if disable_casting
                 else nullcontext()
             )
-            dtype = torch.float32 if disable_casting else None
+
+            def cast_float_tensor(value):
+                if (
+                    disable_casting
+                    and isinstance(value, torch.Tensor)
+                    and torch.is_floating_point(value)
+                ):
+                    return value.to(dtype=torch.float32)
+                return value
+
             with _amp_context:
                 return func(
-                    *(
-                        v.to(dtype=dtype) if isinstance(v, torch.Tensor) else v
-                        for v in args
-                    ),
-                    **{
-                        k: v.to(dtype=dtype) if isinstance(v, torch.Tensor) else v
-                        for k, v in kwargs.items()
-                    },
+                    *(cast_float_tensor(value) for value in args),
+                    **{key: cast_float_tensor(value) for key, value in kwargs.items()},
                 )
 
         return new_func
