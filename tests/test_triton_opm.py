@@ -103,7 +103,8 @@ def test_triton_opm_fp32_dispatch(precision):
     model = OuterProductMean(c_m=29, c_z=23, c_hidden=17).cuda().eval()
     model.linear_out.weight.normal_(std=0.05, generator=generator)
     msa = torch.randn(41, 23, 29, device="cuda", generator=generator)
-    expected = model(msa)
+    with use_triton_opm(False):
+        expected = model(msa)
     with (
         use_triton_opm(fp32_precision=precision),
         patch(
@@ -130,7 +131,8 @@ def test_triton_opm_dispatches_from_outer_product_mean():
     restored.load_state_dict(model.state_dict(), strict=True)
     msa = torch.randn(4097, 17, 29, device="cuda", dtype=torch.bfloat16)
     with torch.autocast("cuda", dtype=torch.bfloat16):
-        expected = model(msa)
+        with use_triton_opm(False):
+            expected = model(msa)
         with (
             use_triton_opm(),
             patch(

@@ -20,8 +20,13 @@ import torch
 import torch.nn.functional as F
 
 _TRITON_OPM_PRECISION: ContextVar[str | None] = ContextVar(
-    "triton_opm_precision", default=None
+    "triton_opm_precision", default="ieee"
 )
+
+
+def triton_opm_precision() -> str | None:
+    """Return the active Triton OPM FP32 dot precision, or None if disabled."""
+    return _TRITON_OPM_PRECISION.get()
 
 
 @contextmanager
