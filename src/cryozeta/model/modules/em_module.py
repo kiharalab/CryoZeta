@@ -140,6 +140,37 @@ class PointResidueTransition(MSATransition):
                 dimension
         """
         super().__init__(c_pz, n)
+        self.use_triton = True
+
+    def forward(
+        self,
+        m: torch.Tensor,
+        mask: torch.Tensor | None = None,
+        chunk_size: int | None = None,
+    ) -> torch.Tensor:
+        if (
+            self.use_triton
+            and not self.training
+            and not torch.is_grad_enabled()
+            and not torch.compiler.is_compiling()
+            and m.is_cuda
+        ):
+            from cryozeta.kernels.transition_triton import try_relu_transition
+
+            fused = try_relu_transition(
+                m,
+                mask,
+                self.layer_norm.weight,
+                self.layer_norm.bias,
+                self.linear_1.weight,
+                self.linear_1.bias,
+                self.linear_2.weight,
+                self.linear_2.bias,
+                self.layer_norm.eps,
+            )
+            if fused is not None:
+                return fused
+        return super().forward(m, mask=mask, chunk_size=chunk_size)
 
     def add_residual(
         self,
@@ -150,26 +181,29 @@ class PointResidueTransition(MSATransition):
         inplace_safe: bool = False,
     ) -> torch.Tensor:
         if (
-            inplace_safe
-            and chunk_size is not None
-            and chunk_size > 0
-            and pz.is_contiguous()
+            self.use_triton
+            and inplace_safe
             and not self.training
             and not torch.is_grad_enabled()
             and not torch.compiler.is_compiling()
-            and mask is None
+            and pz.is_cuda
         ):
-            # Keep the reference GEMM shapes and rounding while writing each
-            # independent chunk into its residual before computing the next.
-            chunk_layer(
-                self._transition,
-                {"m": pz, "mask": pz.new_ones(pz.shape[:-1]).unsqueeze(-1)},
-                chunk_size=chunk_size,
-                no_batch_dims=len(pz.shape[:-2]),
-                _out=pz,
-                _add_into_out=True,
+            from cryozeta.kernels.transition_triton import (
+                try_add_relu_transition_residual_,
             )
-            return pz
+
+            if try_add_relu_transition_residual_(
+                pz,
+                mask,
+                self.layer_norm.weight,
+                self.layer_norm.bias,
+                self.linear_1.weight,
+                self.linear_1.bias,
+                self.linear_2.weight,
+                self.linear_2.bias,
+                self.layer_norm.eps,
+            ):
+                return pz
         return add(pz, self(pz, mask=mask, chunk_size=chunk_size), inplace=inplace_safe)
 
 

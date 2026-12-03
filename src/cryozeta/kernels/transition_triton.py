@@ -458,8 +458,9 @@ def try_fused_transition(
     return output
 
 
-def try_add_relu_transition_residual_(
+def _run_relu_transition(
     x: torch.Tensor,
+    output: torch.Tensor,
     mask: torch.Tensor | None,
     ln_weight: torch.Tensor,
     ln_bias: torch.Tensor,
@@ -469,9 +470,10 @@ def try_add_relu_transition_residual_(
     down_bias: torch.Tensor,
     eps: float,
     *,
+    add_residual: bool,
     chunk_budget_bytes: int = _MAX_GATE_BYTES,
 ) -> bool:
-    """Add the biased ReLU Transition using at most one chunk of hidden rows."""
+    """Run the biased ReLU Transition using at most one chunk of hidden rows."""
     if (
         triton is None
         or not x.is_cuda
@@ -479,7 +481,7 @@ def try_add_relu_transition_residual_(
         or torch.compiler.is_compiling()
         or x.ndim < 2
         or not x.is_contiguous()
-        or (x.is_inference() and not torch.is_inference_mode_enabled())
+        or (add_residual and x.is_inference() and not torch.is_inference_mode_enabled())
         or x.dtype not in (torch.float32, torch.bfloat16)
         or not math.isfinite(eps)
         or eps < 0
@@ -499,7 +501,7 @@ def try_add_relu_transition_residual_(
         or tensor.device != x.device
         or not tensor.is_contiguous()
         or tensor.dtype not in (torch.bfloat16, torch.float32)
-        or torch._C._overlaps(x, tensor)
+        or (add_residual and torch._C._overlaps(output, tensor))
         for tensor, shape in zip(params, shapes, strict=True)
     ):
         return False
@@ -508,7 +510,7 @@ def try_add_relu_transition_residual_(
         or mask.device != x.device
         or not mask.is_contiguous()
         or mask.dtype not in (torch.bool, torch.bfloat16, torch.float32)
-        or torch._C._overlaps(x, mask)
+        or (add_residual and torch._C._overlaps(output, mask))
     ):
         return False
 
@@ -534,31 +536,55 @@ def try_add_relu_transition_residual_(
     props = torch.cuda.get_device_properties(x.device)
     shared_block = props.shared_memory_per_block_optin
     shared_sm = getattr(props, "shared_memory_per_multiprocessor", shared_block)
-    # Include headroom for shared layout conversions in operand staging.
-    # The wider tile needs room for two CTAs, and the portable tile for one.
     up_k = 32 if dot_dtype == torch.float32 and kp2 > 128 else kp2
     bk = 32
     staged_bytes = 2 * max(up_k, bk) * dot_dtype.itemsize
-    if max_rows >= 32 and (32 + 64) * staged_bytes <= min(shared_block, shared_sm // 2):
-        bm, bn = 32, 64
+    if (
+        dot_dtype == torch.bfloat16
+        and max_rows >= 64
+        and (64 + 64) * kp2 * 2 <= shared_block
+    ):
+        up_bm, up_bn, up_nw, up_ns = 64, 64, 4, 2
+    elif max_rows >= 32 and (32 + 64) * staged_bytes <= min(
+        shared_block, shared_sm // 2
+    ):
+        up_bm, up_bn, up_nw, up_ns = 32, 64, 4, 1
     elif (16 + 32) * staged_bytes <= min(shared_block, shared_sm):
-        bm, bn = 16, 32
+        up_bm, up_bn, up_nw, up_ns = 16, 32, 4, 1
     else:
         return False
 
+    if (
+        dot_dtype == torch.bfloat16
+        and max_rows >= 64
+        and (64 + 128) * 64 * 2 * 2 <= shared_block
+    ):
+        dn_bm, dn_bn, dn_bk, dn_nw, dn_ns = 64, 128, 64, 8, 3
+    else:
+        dn_bm, dn_bn, dn_bk, dn_nw, dn_ns = up_bm, up_bn, bk, 4, 1
+
     rows = x.numel() // c_in
-    chunk_rows = min(rows, max_rows - max_rows % bm if max_rows >= bm else max_rows)
+    align_bm = max(up_bm, dn_bm)
+    chunk_rows = min(
+        rows, max_rows - max_rows % align_bm if max_rows >= align_bm else max_rows
+    )
+    up_w = up_weight.to(dot_dtype) if up_weight.dtype != dot_dtype else up_weight
+    up_b = up_bias.to(dot_dtype) if up_bias.dtype != dot_dtype else up_bias
+    dn_w = down_weight.to(dot_dtype) if down_weight.dtype != dot_dtype else down_weight
+    dn_b = down_bias.to(dot_dtype) if down_bias.dtype != dot_dtype else down_bias
+
     with torch.cuda.device(x.device):
         hidden = torch.empty((chunk_rows, h), device=x.device, dtype=dot_dtype)
         for row_start in range(0, rows, chunk_rows):
             count = min(chunk_rows, rows - row_start)
-            grid_m = triton.cdiv(count, bm)
-            _relu_transition_up_kernel[(grid_m, triton.cdiv(h, bn))](
+            _relu_transition_up_kernel[
+                (triton.cdiv(count, up_bm), triton.cdiv(h, up_bn))
+            ](
                 x,
                 ln_weight,
                 ln_bias,
-                up_weight,
-                up_bias,
+                up_w,
+                up_b,
                 hidden,
                 count,
                 row_start,
@@ -566,32 +592,112 @@ def try_add_relu_transition_residual_(
                 CIN=c_in,
                 KP2=kp2,
                 H=h,
-                BM=bm,
-                BN=bn,
-                num_stages=1,
+                BM=up_bm,
+                BN=up_bn,
+                num_warps=up_nw,
+                num_stages=up_ns,
                 enable_fp_fusion=False,
             )
-            if row_start == 0:
-                torch.autograd.graph.increment_version(x)
-            # Earlier chunks may already have updated x if a launch fails.
-            _transition_down_kernel[(grid_m, triton.cdiv(c_in, bn))](
+            if add_residual and row_start == 0:
+                torch.autograd.graph.increment_version(output)
+            _transition_down_kernel[
+                (triton.cdiv(count, dn_bm), triton.cdiv(c_in, dn_bn))
+            ](
                 hidden,
-                down_weight,
-                x,
+                dn_w,
+                output,
                 count,
                 row_start,
                 CIN=c_in,
                 H=h,
-                BM=bm,
-                BN=bn,
-                BK=bk,
-                ADD_RESIDUAL=True,
-                bias_ptr=down_bias,
+                BM=dn_bm,
+                BN=dn_bn,
+                BK=dn_bk,
+                ADD_RESIDUAL=add_residual,
+                bias_ptr=dn_b,
                 mask_ptr=mask,
-                num_stages=1,
+                num_warps=dn_nw,
+                num_stages=dn_ns,
                 enable_fp_fusion=False,
             )
     return True
+
+
+def try_add_relu_transition_residual_(
+    x: torch.Tensor,
+    mask: torch.Tensor | None,
+    ln_weight: torch.Tensor,
+    ln_bias: torch.Tensor,
+    up_weight: torch.Tensor,
+    up_bias: torch.Tensor,
+    down_weight: torch.Tensor,
+    down_bias: torch.Tensor,
+    eps: float,
+    *,
+    chunk_budget_bytes: int = _MAX_GATE_BYTES,
+) -> bool:
+    """Add the biased ReLU Transition in place using a bounded hidden scratch."""
+    return _run_relu_transition(
+        x,
+        x,
+        mask,
+        ln_weight,
+        ln_bias,
+        up_weight,
+        up_bias,
+        down_weight,
+        down_bias,
+        eps,
+        add_residual=True,
+        chunk_budget_bytes=chunk_budget_bytes,
+    )
+
+
+def try_relu_transition(
+    x: torch.Tensor,
+    mask: torch.Tensor | None,
+    ln_weight: torch.Tensor,
+    ln_bias: torch.Tensor,
+    up_weight: torch.Tensor,
+    up_bias: torch.Tensor,
+    down_weight: torch.Tensor,
+    down_bias: torch.Tensor,
+    eps: float,
+    *,
+    chunk_budget_bytes: int = _MAX_GATE_BYTES,
+) -> torch.Tensor | None:
+    """Evaluate the biased ReLU Transition out-of-place using a bounded scratch."""
+    if not x.is_cuda or x.dtype not in (torch.float32, torch.bfloat16):
+        return None
+    out_dtype = (
+        torch.float32
+        if mask is not None and mask.dtype == torch.float32
+        else (
+            torch.bfloat16
+            if torch.is_autocast_enabled("cuda")
+            and torch.get_autocast_dtype("cuda") == torch.bfloat16
+            and mask is None
+            and x.dtype == torch.bfloat16
+            else x.dtype
+        )
+    )
+    output = torch.empty(x.shape, device=x.device, dtype=out_dtype)
+    if _run_relu_transition(
+        x,
+        output,
+        mask,
+        ln_weight,
+        ln_bias,
+        up_weight,
+        up_bias,
+        down_weight,
+        down_bias,
+        eps,
+        add_residual=False,
+        chunk_budget_bytes=chunk_budget_bytes,
+    ):
+        return output
+    return None
 
 
 def _chunked_transition(

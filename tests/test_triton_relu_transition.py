@@ -121,6 +121,8 @@ def test_point_residue_transition_fused_residual(x_dtype, autocast, mask_dtype, 
     layer = PointResidueTransition(width, 2).cuda().eval()
     layer.layer_norm.weight.uniform_(0.9, 1.1)
     layer.layer_norm.bias.normal_(std=0.1)
+    # Reproducibly initialize linear_1.weight (OpenFold init="relu" uses unseeded SciPy RNG).
+    layer.linear_1.weight.normal_(std=(2 / width) ** 0.5)
     for linear in (layer.linear_1, layer.linear_2):
         linear.bias.normal_(std=0.1)
     layer.linear_2.weight.normal_(std=(2 * width) ** -0.5)
@@ -134,18 +136,72 @@ def test_point_residue_transition_fused_residual(x_dtype, autocast, mask_dtype, 
     is_bf16 = x_dtype == torch.bfloat16 or autocast
     budget = 33 * 2 * width * (2 if is_bf16 else 4)
     with torch.autocast("cuda", dtype=torch.bfloat16, enabled=autocast):
-        expected = x.clone()
-        expected.add_(layer(x, mask, chunk_size=2))
-        assert run_experimental_kernel(layer, x, mask, budget)
-    actual = x
+        layer.use_triton = False
+        expected_pytorch = x.clone()
+        expected_pytorch.add_(layer(x, mask, chunk_size=2))
+        if is_bf16:
+            # Exact FP32-accumulated BF16 reference (avoids cuBLASLt reduced-precision
+            # BF16 bias/Split-K epilogue perturbation on aligned widths in CUDA 13.2).
+            ln_ref = layer.layer_norm(x).to(torch.bfloat16)
+            w1 = layer.linear_1.weight.to(torch.bfloat16)
+            b1 = layer.linear_1.bias.to(torch.bfloat16)
+            w2 = layer.linear_2.weight.to(torch.bfloat16)
+            b2 = layer.linear_2.bias.to(torch.bfloat16)
+            with torch.autocast("cuda", enabled=False):
+                hidden = torch.relu(
+                    (ln_ref.float() @ w1.float().T + b1.float()).to(torch.bfloat16)
+                )
+                update = (hidden.float() @ w2.float().T + b2.float()).to(torch.bfloat16)
+                if mask is not None:
+                    update = update * mask.unsqueeze(-1)
+                expected_exact_bf16 = (x + update).to(x_dtype)
+        else:
+            expected_exact_bf16 = expected_pytorch
+
+        actual = x.clone()
+        assert run_experimental_kernel(layer, actual, mask, budget)
+
+        # Also verify normal default dispatch via PointResidueTransition.add_residual.
+        layer.use_triton = True
+        default_out = x.clone()
+        assert (
+            layer.add_residual(default_out, mask, chunk_size=2, inplace_safe=True)
+            is default_out
+        )
+
     assert actual.dtype == x_dtype
+    torch.testing.assert_close(default_out, actual, rtol=0, atol=0)
     if mask is not None:
         torch.testing.assert_close(
-            actual[mask == 0], expected[mask == 0], rtol=0, atol=0
+            actual[mask == 0], expected_pytorch[mask == 0], rtol=0, atol=0
         )
     torch.testing.assert_close(
         actual,
-        expected,
+        expected_exact_bf16,
         rtol=0.012 if is_bf16 else 2e-5,
         atol=0.008 if is_bf16 else 2e-5,
     )
+    if is_bf16:
+        # True FP32 ground truth: verify Triton is at least as accurate as PyTorch BF16.
+        xf = x.float()
+        ln_f = torch.nn.functional.layer_norm(
+            xf,
+            (width,),
+            layer.layer_norm.weight.float(),
+            layer.layer_norm.bias.float(),
+            layer.layer_norm.eps,
+        )
+        h_f = torch.relu(
+            torch.nn.functional.linear(
+                ln_f, layer.linear_1.weight.float(), layer.linear_1.bias.float()
+            )
+        )
+        y_f = torch.nn.functional.linear(
+            h_f, layer.linear_2.weight.float(), layer.linear_2.bias.float()
+        )
+        if mask is not None:
+            y_f = y_f * mask.float().unsqueeze(-1)
+        fp32_truth = xf + y_f
+        triton_err = (actual.float() - fp32_truth).norm() / fp32_truth.norm()
+        pytorch_err = (expected_pytorch.float() - fp32_truth).norm() / fp32_truth.norm()
+        assert triton_err <= pytorch_err * 1.05 + 1e-5
