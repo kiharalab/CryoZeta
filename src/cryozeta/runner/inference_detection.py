@@ -23,7 +23,7 @@ import torch
 import typer
 from loguru import logger
 
-from cryozeta.data.utils import write_support_points_cif
+from cryozeta.data.support_points_io import write_support_points_cif
 from cryozeta.em import (
     MapObject,
     crop_mrc,

@@ -19,7 +19,10 @@ import torch
 from biotite.structure.io import pdbx
 
 from cryozeta.configs.configs_inference import inference_configs
-from cryozeta.data.utils import format_support_points_cif, write_support_points_cif
+from cryozeta.data.support_points_io import (
+    format_support_points_cif,
+    write_support_points_cif,
+)
 from cryozeta.em.utils import write_coords_to_pdb
 from cryozeta.runner import combine, inference as inference_runner, inference_detection
 from cryozeta.runner.prepare_jobs import Job, JobRuntimeStatus

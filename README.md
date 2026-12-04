@@ -28,6 +28,13 @@ configurable support-point ratio (default `0.9`).
 about **1 h 45 min** from map detection to CIF export with **5,566 tokens**
 and **4,618 support points**. MSA preparation was excluded.
 
+When upgrading from 0.2.x, install the environment that matches your NVIDIA
+driver as described in [Setup](#setup). Remove `--use_memory_efficient_kernel`
+and `--use_deepspeed_evo_attention` from saved launch commands. CryoZeta reads
+precomputed `.a3m` files through `msa.precomputed_msa_dir` for chains with MSA
+features enabled. Generate those files separately or disable MSA features as
+described in [Prepare Input JSON](#prepare-input-json).
+
 ### 2026-04-22 — Apptainer packaging
 
 The bundled image and launch scripts are available on [Hugging Face](https://huggingface.co/KiharaLab/CryoZeta/tree/main/apptainer).

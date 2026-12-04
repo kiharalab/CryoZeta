@@ -32,7 +32,7 @@ from cryozeta.configs.configs_base import configs as configs_base
 from cryozeta.configs.configs_data import data_configs
 from cryozeta.configs.configs_inference import inference_configs
 from cryozeta.data.infer_data_pipeline import get_inference_dataloader
-from cryozeta.data.utils import write_support_points_cif
+from cryozeta.data.support_points_io import write_support_points_cif
 from cryozeta.em import (
     MapObject,
     compute_keep_masks_for_predictions,

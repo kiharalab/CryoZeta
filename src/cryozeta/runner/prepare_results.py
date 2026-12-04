@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, unquote
 from uuid import uuid4
 
-from cryozeta.data.utils import format_support_points_cif
+from cryozeta.data.support_points_io import format_support_points_cif
 from cryozeta.utils.paths import (
     get_assets_dir,
     is_safe_entry_name as _is_safe_entry_name,
