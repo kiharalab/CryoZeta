@@ -44,29 +44,3 @@ class DistWrapper:
 
 
 DIST_WRAPPER = DistWrapper()
-
-
-def traverse_and_aggregate(dict_list, aggregation_func=None):
-    """Traverse list of dicts and merge into a single dict with leaf values joined to list."""
-    merged_dict = {}
-    all_keys = set().union(*dict_list)
-    for key in all_keys:
-        agg_value = [m[key] for m in dict_list if key in m]
-
-        if isinstance(agg_value[0], dict):
-            merged_dict[key] = traverse_and_aggregate(
-                agg_value, aggregation_func=aggregation_func
-            )
-        else:
-            if aggregation_func is not None:
-                agg_value = aggregation_func(agg_value)
-            merged_dict[key] = agg_value
-
-    return merged_dict
-
-
-def gather_and_merge(metrics, aggregation_func=None):
-    """Gather metrics from ddp workers and aggregate leaf metrics."""
-    gathered_metrics = DIST_WRAPPER.all_gather_object(metrics)  # list of metrics
-    merged_metrics = traverse_and_aggregate(gathered_metrics, aggregation_func)
-    return merged_metrics

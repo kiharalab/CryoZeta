@@ -37,13 +37,13 @@ from cryozeta.em import (
 )
 from cryozeta.em.utils import _meanshiftpp_gpu_fallback
 from cryozeta.runner.prepare_results import write_support_points_cif
+from cryozeta.utils.device import require_sm80
 from cryozeta.utils.paths import (
     resolve_asset_path,
     resolve_entry_dir,
     validate_entry_names,
 )
 from cryozeta.utils.progress import ProgressTracker, emit_progress, progress_context
-from cryozeta.utils.torch_utils import require_sm80
 
 
 def _resolve_input_map_path(map_path: str, input_json_path: str) -> Path:

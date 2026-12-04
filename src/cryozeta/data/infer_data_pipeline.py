@@ -20,6 +20,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import torch
 from biotite.structure import AtomArray
 from loguru import logger
@@ -32,9 +33,23 @@ from cryozeta.data.msa_featurizer import InferenceMSAFeaturizer
 from cryozeta.data.utils import data_type_transform, make_dummy_feature
 from cryozeta.utils.distributed import DIST_WRAPPER
 from cryozeta.utils.paths import resolve_asset_path
-from cryozeta.utils.torch_utils import dict_to_tensor
 
 warnings.filterwarnings("ignore", module="biotite")
+
+
+def _dict_to_tensor(feature_dict: dict) -> dict:
+    """Convert non-tensor feature dictionary values to int64/float32 tensors."""
+    for k, v in feature_dict.items():
+        if not isinstance(v, torch.Tensor):
+            dtype = feature_dict[k].dtype
+            feature_dict[k] = torch.tensor(v)
+
+            if dtype in [np.int64, np.int32]:
+                feature_dict[k] = feature_dict[k].to(torch.int64)
+            elif dtype in [np.float32, np.float64]:
+                feature_dict[k] = feature_dict[k].to(torch.float32)
+
+    return feature_dict
 
 
 _JSON_PATH_KEYS = {
@@ -184,7 +199,7 @@ class InferenceDataset(Dataset):
         if len(msa_features) == 0:
             dummy_feats.append("msa")
         else:
-            msa_features = dict_to_tensor(msa_features)
+            msa_features = _dict_to_tensor(msa_features)
             features_dict.update(msa_features)
         features_dict = make_dummy_feature(
             features_dict=features_dict,

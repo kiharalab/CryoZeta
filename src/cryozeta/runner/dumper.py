@@ -12,6 +12,7 @@
 # code remains under Apache-2.0; the combined work is distributed
 # under GPLv3.
 
+import json
 import os
 from pathlib import Path
 
@@ -21,9 +22,47 @@ from biotite.structure import AtomArray
 from loguru import logger
 
 from cryozeta.data.utils import save_structure_cif
-from cryozeta.utils.file_io import save_json
 from cryozeta.utils.progress import ProgressTracker
-from cryozeta.utils.torch_utils import round_values
+
+
+def _map_values_to_list(data: dict, recursive: bool = True) -> dict:
+    """Convert tensor and array values in a dictionary to JSON-serializable lists."""
+    for k, v in data.items():
+        if isinstance(v, torch.Tensor):
+            if v.dtype == torch.bfloat16:
+                v = v.float()
+            data[k] = v.cpu().numpy().tolist()
+        elif isinstance(v, np.ndarray):
+            data[k] = v.tolist()
+        elif isinstance(v, dict) and recursive:
+            data[k] = _map_values_to_list(v, recursive)
+    return data
+
+
+def _round_values(data: dict, recursive: bool = True) -> dict:
+    """Round tensor, array, and list values in a dictionary to two decimal places."""
+    for k, v in data.items():
+        if isinstance(v, torch.Tensor):
+            if v.dtype == torch.bfloat16:
+                v = v.float()
+            data[k] = np.round(v.cpu().numpy(), 2)
+        elif isinstance(v, np.ndarray):
+            data[k] = np.round(v, 2)
+        elif isinstance(v, list):
+            data[k] = list(np.round(np.array(v), 2))
+        elif isinstance(v, dict) and recursive:
+            data[k] = _round_values(v, recursive)
+    return data
+
+
+def save_json(data: dict, output_fpath: str | Path, indent: int | None = 4) -> None:
+    """Save a dictionary containing tensors or arrays to a JSON file."""
+    data_json = _map_values_to_list(data.copy())
+    with open(output_fpath, "w") as f:
+        if indent is not None:
+            json.dump(data_json, f, indent=indent)
+        else:
+            json.dump(data_json, f)
 
 
 def get_clean_full_confidence(full_confidence_dict: dict) -> dict:
@@ -41,7 +80,7 @@ def get_clean_full_confidence(full_confidence_dict: dict) -> dict:
     # Remove atom_is_polymer
     full_confidence_dict.pop("atom_is_polymer")
     # Keep two decimal places
-    full_confidence_dict = round_values(full_confidence_dict)
+    full_confidence_dict = _round_values(full_confidence_dict)
     return full_confidence_dict
 
 

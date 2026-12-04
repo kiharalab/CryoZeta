@@ -31,7 +31,10 @@ from cryozeta.model.generator import (
     InferenceNoiseScheduler,
     sample_diffusion,
 )
-from cryozeta.model.utils import simple_merge_dict_list
+from cryozeta.model.utils import (
+    autocasting_disable_decorator,
+    simple_merge_dict_list,
+)
 from cryozeta.openfold_local.model.primitives import LayerNorm
 from cryozeta.utils.progress import (
     ProgressTracker,
@@ -39,7 +42,6 @@ from cryozeta.utils.progress import (
     progress_context,
     progress_enabled,
 )
-from cryozeta.utils.torch_utils import autocasting_disable_decorator
 
 from .modules.confidence import ConfidenceHead
 from .modules.diffusion import DiffusionModule

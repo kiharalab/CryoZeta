@@ -33,7 +33,6 @@ from cryozeta.data.data_em import (
     PointPairRepresentationEmbedding,
     pointResiduePairRepresentationEmbedding,
 )
-from cryozeta.utils.em_utils import sample_support_points
 
 # ---------------------------------------------------------------------------
 # Type aliases
@@ -165,6 +164,31 @@ def make_seq_mask(protein: FeatureDict) -> FeatureDict:
     protein["seq_mask"] = seq_mask
     protein["pair_mask"] = pair_mask
     return protein
+
+
+def sample_support_points(
+    points: torch.Tensor, count: int
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Thin support points by randomly dropping one point from each closest pair.
+
+    Return the selected points and a Boolean mask aligned with the input.
+    """
+    distances = torch.cdist(points, points, p=2)
+    distances.fill_diagonal_(float("inf"))
+    pairs = torch.argsort(distances.flatten(), stable=True)
+    size = points.size(0)
+    mask = torch.ones(size, dtype=torch.bool)
+    cursor = 0
+    remaining = size
+    while remaining > count:
+        left, right = divmod(pairs[cursor].item(), size)
+        cursor += 1
+        if mask[left] and mask[right]:
+            drop_left = torch.randint(0, 2, (1,)).item() == 0
+            mask[left if drop_left else right] = False
+            remaining -= 1
+
+    return points[mask], mask
 
 
 def make_em_features(

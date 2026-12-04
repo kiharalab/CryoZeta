@@ -41,6 +41,7 @@ from cryozeta.em.mask import build_density_support_mask
 from cryozeta.model.cryozeta import CryoZeta
 from cryozeta.runner.dumper import DataDumper
 from cryozeta.runner.prepare_results import write_support_points_cif
+from cryozeta.utils.device import require_sm80, to_device
 from cryozeta.utils.distributed import DIST_WRAPPER
 from cryozeta.utils.paths import (
     resolve_asset_path,
@@ -49,7 +50,6 @@ from cryozeta.utils.paths import (
 )
 from cryozeta.utils.progress import emit_progress, progress_context
 from cryozeta.utils.seed import seed_everything
-from cryozeta.utils.torch_utils import require_sm80, to_device
 
 
 class InferenceRunner:

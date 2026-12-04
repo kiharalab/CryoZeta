@@ -20,7 +20,6 @@ from cryozeta.model.modules.empairformer import PairformerStack
 from cryozeta.model.modules.primitives import LinearNoBias, Transition
 from cryozeta.model.utils import broadcast_token_to_atom, one_hot
 from cryozeta.openfold_local.model.primitives import LayerNorm
-from cryozeta.utils.torch_utils import cdist
 
 
 class ConfidenceHead(nn.Module):
@@ -276,9 +275,12 @@ class ConfidenceHead(nn.Module):
             x_pred_coords (torch.Tensor): predicted coordinates
                 [..., N_atoms, 3] # Note: N_sample = 1 for avoiding CUDA OOM
         """
-        # Embed pair distances of representative atoms:
-        distance_pred = cdist(
-            x_pred_rep_coords, x_pred_rep_coords
+        # Embed pair distances of representative atoms. Keep exact Euclidean
+        # distance computation to avoid matrix-multiplication rounding drift.
+        distance_pred = torch.cdist(
+            x_pred_rep_coords,
+            x_pred_rep_coords,
+            compute_mode="donot_use_mm_for_euclid_dist",
         )  # [..., N_tokens, N_tokens]
         z_pair = z_pair + self.linear_no_bias_d(
             one_hot(x=distance_pred, v_bins=self.bins)
