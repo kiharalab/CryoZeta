@@ -12,6 +12,17 @@ def _sm80_or_newer():
     return torch.cuda.is_available() and torch.cuda.get_device_capability()[0] >= 8
 
 
+def _stage_rounded_bf16_opm(a, b, weight, bias, norm):
+    # Use FP64 accumulation to isolate BF16 rounding at the operator boundaries.
+    outer = torch.einsum("ish,jsk->ijhk", a.double(), b.double()).flatten(-2)
+    projected = F.linear(
+        outer.bfloat16().double(),
+        weight.bfloat16().double(),
+        bias.bfloat16().double() if bias is not None else None,
+    ).bfloat16()
+    return (projected.double() / norm[..., None].double()).bfloat16()
+
+
 @pytest.mark.parametrize("has_bias", [False, True])
 @torch.no_grad()
 def test_triton_opm_rectangular_with_broadcast_norm(has_bias):
@@ -24,10 +35,8 @@ def test_triton_opm_rectangular_with_broadcast_norm(has_bias):
     weight = torch.randn(31, 17 * 25, device="cuda") * 0.05
     bias = torch.randn(31, device="cuda") if has_bias else None
     norm = torch.arange(1, 39, device="cuda", dtype=torch.bfloat16)[::2, None]
+    expected = _stage_rounded_bf16_opm(a, b, weight, bias, norm)
     with torch.autocast("cuda", dtype=torch.bfloat16):
-        outer = torch.einsum("ish,jsk->ijhk", a, b).flatten(-2)
-        expected = torch.cat([F.linear(tile, weight, bias) for tile in outer.split(3)])
-        expected.div_(norm[..., None])
         with (
             use_triton_opm(),
             patch(
@@ -52,8 +61,8 @@ def test_triton_opm_rectangular_with_broadcast_norm(has_bias):
     assert actual.is_contiguous()
     assert actual.dtype == torch.bfloat16
     error = actual.float() - expected.float()
-    assert error.norm() / expected.float().norm() < 0.002
-    assert error.abs().max() < 0.1
+    assert error.norm() / expected.float().norm() < 2e-4
+    assert error.abs().max() <= 0.015625
 
 
 @torch.no_grad()
@@ -132,7 +141,10 @@ def test_triton_opm_dispatches_from_outer_product_mean():
     msa = torch.randn(4097, 17, 29, device="cuda", dtype=torch.bfloat16)
     with torch.autocast("cuda", dtype=torch.bfloat16):
         with use_triton_opm(False):
-            expected = model(msa)
+            eager = model(msa)
+        normalized = model.layer_norm(msa)
+        a = model.linear_1(normalized).transpose(0, 1)
+        b = model.linear_2(normalized).transpose(0, 1)
         with (
             use_triton_opm(),
             patch(
@@ -141,9 +153,16 @@ def test_triton_opm_dispatches_from_outer_product_mean():
             ),
         ):
             actual = restored(msa)
+    norm = msa.new_full((msa.shape[1], msa.shape[1]), msa.shape[0])
+    expected = _stage_rounded_bf16_opm(
+        a, b, model.linear_out.weight, model.linear_out.bias, norm
+    )
     error = actual.float() - expected.float()
-    assert error.norm() / expected.float().norm() < 0.006
+    assert error.norm() / expected.float().norm() < 0.0015
     assert error.abs().max() < 0.002
+    eager_error = actual.float() - eager.float()
+    assert eager_error.norm() / eager.float().norm() < 0.006
+    assert eager_error.abs().max() <= 0.00390625
 
 
 def test_opm_reference_with_batched_autograd():

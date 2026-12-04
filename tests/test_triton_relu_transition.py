@@ -1,14 +1,15 @@
 """Coverage of the bounded in-place point-residue ReLU Transition."""
 
 from contextlib import nullcontext
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import torch
+import torch.nn.functional as F
 
 from cryozeta.kernels import transition_triton as kernels
 from cryozeta.model.modules.em_module import PointResidueTransition
+from cryozeta.utils.paths import resolve_asset_path
 
 
 def run_experimental_kernel(layer, x, mask, budget):
@@ -104,6 +105,24 @@ def test_point_residue_transition_workspace_and_partial_failure(
     assert torch.all(x.view(-1, 193)[32:] == 0)
 
 
+def _bf16_residual_reference(layer, x, mask):
+    """Evaluate each BF16 linear in FP64, then round at the eager boundaries."""
+
+    def linear(inputs, projection):
+        return F.linear(
+            inputs.to(torch.bfloat16).double(),
+            projection.weight.to(torch.bfloat16).double(),
+            projection.bias.to(torch.bfloat16).double(),
+        ).to(torch.bfloat16)
+
+    with torch.autocast("cuda", enabled=False):
+        hidden = linear(layer.layer_norm(x), layer.linear_1).relu()
+        update = linear(hidden, layer.linear_2)
+        if mask is not None:
+            update = update * mask.unsqueeze(-1)
+        return x.clone().add_(update)
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires CUDA")
 @pytest.mark.parametrize(
     ("x_dtype", "autocast", "mask_dtype", "width"),
@@ -118,20 +137,13 @@ def test_point_residue_transition_workspace_and_partial_failure(
 def test_point_residue_transition_fused_residual(
     monkeypatch, x_dtype, autocast, mask_dtype, width
 ):
-    """Tiny-M functional/semantic check against unmodified production PyTorch.
+    """Check tiny GEMMs against eager and the stage-rounded BF16 reference.
 
-    Deliberate test-contract note (approved for production default enablement):
-    On SM120 / CUDA 13.2, PyTorch ``F.linear(..., bias)`` at tiny M (M=26 from
-    ``(5, 13, 256), chunk_size=2``) with aligned ``K >= 256`` selects a cuBLASLt
-    Split-K BF16 epilogue that perturbs outputs by ~3-5e-3 rel_l2 (<= 0.03125
-    max_abs) relative to FP32-accumulated BF16, even when bias == 0. The Triton
-    kernel preserves FP32 accumulators (and is strictly closer to FP32 truth)
-    rather than mimicking cuBLAS Split-K rounding. Therefore, tiny-M aligned
-    BF16 cases enforce semantic invariants (finite outputs, dtype, exact
-    ``mask == 0`` preservation), FP32-oracle dominance, and bounded rel_l2 /
-    max_abs, while non-Split-K and FP32 cases retain exact pointwise gates and
-    ``test_point_residue_transition_production_scale_release_gate`` enforces
-    strict ``< 2e-4`` BF16 rel_l2 on raw update and residual at production M.
+    The cuBLAS BF16 epilogue can round differently at tiny M when the eager
+    path chunks the input. This affects both aligned and ragged widths on
+    SM120. Check the tight pointwise tolerance against FP64 accumulation with
+    the original BF16 stage boundaries, and separately bound drift from eager.
+    The production-scale test still compares directly against eager PyTorch.
     """
     if kernels.triton is None or torch.cuda.get_device_capability()[0] < 8:
         pytest.skip("Requires Triton and CUDA SM80 or newer")
@@ -184,27 +196,19 @@ def test_point_residue_transition_fused_residual(
             actual[mask == 0], expected[mask == 0], rtol=0, atol=0
         )
 
-    if is_bf16 and width >= 256:
-        # Tiny-M aligned BF16: verify bounded diagnostic error vs production
-        # PyTorch and FP32-oracle dominance (no cuBLAS Split-K imitation).
+    if is_bf16:
         delta = (actual.float() - expected.float()).abs()
         rel_out = (delta.norm() / expected.float().norm()).item()
         assert rel_out < 5e-3, f"rel_out={rel_out:.3e}"
         assert delta.max().item() <= 0.03125
-        monkeypatch.setattr(kernels, "try_relu_transition", lambda *a, **kw: None)
-        fp32_truth = x.float() + layer(
-            x.float(), None if mask is None else mask.float(), chunk_size=2
-        )
-        tri_err = (actual.float() - fp32_truth).norm() / fp32_truth.norm()
-        pt_err = (expected.float() - fp32_truth).norm() / fp32_truth.norm()
-        assert tri_err <= pt_err * 1.02 + 1e-5
+        reference = _bf16_residual_reference(layer, x, mask)
+        torch.testing.assert_close(actual, reference, rtol=0.012, atol=0.008)
+        rel_error = (
+            (actual.float() - reference.float()).norm() / reference.float().norm()
+        ).item()
+        assert rel_error < 2e-4, f"rel_error={rel_error:.3e}"
     else:
-        torch.testing.assert_close(
-            actual,
-            expected,
-            rtol=0.012 if is_bf16 else 2e-5,
-            atol=0.008 if is_bf16 else 2e-5,
-        )
+        torch.testing.assert_close(actual, expected, rtol=2e-5, atol=2e-5)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires CUDA")
@@ -218,9 +222,7 @@ def test_point_residue_transition_production_scale_release_gate(monkeypatch):
     layer = PointResidueTransition(width, 4).cuda().eval()
 
     # Load real checkpoint weights when present on this host, else seeded realistic weights.
-    ckpt_path = Path(
-        "/mnt/scratch/project_assets/cryozeta-local.hdgWlC/assets/cryozeta-v0.0.1.safetensors"
-    )
+    ckpt_path = resolve_asset_path("cryozeta-v0.0.1.safetensors")
     if ckpt_path.is_file():
         from safetensors.torch import load_file
 

@@ -442,20 +442,28 @@ class JobStore:
         db_path: Path | None = None,
         *,
         clock: Callable[[], float] | None = None,
+        read_only: bool = False,
     ):
         self.db_path = Path(db_path) if db_path is not None else default_store_path()
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.read_only = read_only
+        if not read_only:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._clock = clock or time.time
         self._lock = RLock()
         self._closed = False
         self._manifest_cache: dict[str, dict[str, dict[str, Any]]] = {}
         self._preview_maps: dict[str, dict[str, Any]] = {}
+        database = str(self.db_path)
+        if read_only:
+            database = ":memory:"
+            if self.db_path.exists():
+                database = self.db_path.resolve().as_uri() + "?mode=ro"
         self._conn = sqlite3.connect(
-            str(self.db_path),
-            timeout=5.0,
-            check_same_thread=False,
+            database, uri=read_only, timeout=5.0, check_same_thread=False
         )
         self._conn.row_factory = sqlite3.Row
+        if read_only and database != ":memory:":
+            return
         with self._lock:
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA synchronous=NORMAL")
@@ -501,6 +509,8 @@ class JobStore:
                 "CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs (created_ts DESC, seq DESC)"
             )
             self._conn.commit()
+            if read_only:
+                self._conn.execute("PRAGMA query_only=ON")
 
     def _row_to_record(self, row: sqlite3.Row) -> JobRecord:
         progress = json.loads(row["progress_json"]) if row["progress_json"] else None
@@ -597,18 +607,13 @@ class JobStore:
         """Store the issued per-job result manifest in memory and SQLite."""
         with self._lock:
             self._manifest_cache[session] = dict(manifest)
-            if self._closed:
+            if self._closed or self.read_only:
                 return
-            try:
-                self._conn.execute(
-                    "UPDATE jobs SET result_manifest_json = ? WHERE session = ?",
-                    (json.dumps(manifest), session),
-                )
-                self._conn.commit()
-            except sqlite3.OperationalError:
-                # Allow read-only preview environments to keep using the
-                # in-memory manifest even if SQLite cannot be written.
-                pass
+            self._conn.execute(
+                "UPDATE jobs SET result_manifest_json = ? WHERE session = ?",
+                (json.dumps(manifest), session),
+            )
+            self._conn.commit()
 
     def get_result_manifest(self, session: str) -> dict[str, dict[str, Any]] | None:
         """Return the issued per-job result manifest for session, or None."""
@@ -683,6 +688,9 @@ class JobStore:
             initial = self._get_locked(session)
             if initial is None:
                 return None
+
+        if self.read_only:
+            return initial
 
         runtime: JobRuntimeStatus | None = None
         if initial.state == "running" and inspect_fn is not None:

@@ -119,8 +119,8 @@ class HerdrJobs:
         self._start()
         log.parent.mkdir(parents=True, exist_ok=True)
         script = self.root / f"{name}.sh"
-        exit_file = self.root / f"{name}.exit"
-        exit_tmp = self.root / f".{name}.exit.tmp"
+        exit_file = log.with_suffix(".exit")
+        exit_tmp = log.with_name(f".{log.stem}.exit.tmp")
         restore_env = []
         for key in ("XDG_CONFIG_HOME", "XDG_STATE_HOME"):
             if key in os.environ:

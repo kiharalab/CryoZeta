@@ -2,7 +2,7 @@
 
 [![Version](https://img.shields.io/badge/version-0.3.0-blue)](pyproject.toml)
 [![Python](https://img.shields.io/badge/python-3.12-blue?logo=python)](https://python.org)
-[![CUDA](https://img.shields.io/badge/CUDA-13.2%20%7C%2012.8-green?logo=nvidia)](https://developer.nvidia.com/cuda-toolkit)
+[![CUDA](https://img.shields.io/badge/CUDA-13.4%20%7C%2012.9-green?logo=nvidia)](https://developer.nvidia.com/cuda-toolkit)
 [![pixi](https://img.shields.io/badge/pixi-0.84.2-blue?logo=pixi)](https://pixi.sh)
 [![Ruff](https://img.shields.io/badge/Ruff-0.15.1-yellow?logo=ruff)](https://github.com/astral-sh/ruff)
 [![prek](https://img.shields.io/badge/prek-0.3.2-green?logo=git)](https://github.com/kawarabiyu/prek)
@@ -48,7 +48,7 @@ Estimated time: < 15 minutes
 
 - NVIDIA GPU with **compute capability 8.0 or newer (SM80+)** and at least 32 GB of GPU memory.
 - Linux x86-64 with glibc 2.31 or newer, or ARM64 with glibc 2.35 or newer.
-- NVIDIA Linux driver **R595 or newer** for the standard x86-64 setup, **R570 or newer** for the x86-64 compatibility setup, or **R580 or newer** on ARM64. Check your installed driver with `nvidia-smi --query-gpu=driver_version --format=csv,noheader`.
+- NVIDIA Linux driver that reports **CUDA 12.9 or newer** in `nvidia-smi`. Use the standard environment when it reports CUDA 13.4 or newer.
 
 ### 1. Install host tools and Pixi
 
@@ -86,40 +86,20 @@ cd CryoZeta
 
 Choose the setup for your machine. Each setup installs dependencies, downloads the weights and examples, and builds [TEASER++](https://github.com/MIT-SPARK/TEASER-plusplus).
 
-<details>
-<summary><b>x86-64 with NVIDIA driver R595 or newer</b></summary>
-
-```bash
-pixi run setup
-```
-
-</details>
-
-<details>
-<summary><b>x86-64 with NVIDIA driver R570–R594</b></summary>
-
-```bash
-pixi run -e cu12 setup
-```
-
-If an existing command selects `cu11` or `dev-cu11`, update it to use `default` or `cu12`.
-
-</details>
+| CUDA reported by `nvidia-smi` | Setup command | Inference | Development |
+| ----------------------------- | ------------- | --------- | ----------- |
+| 13.4 or newer | `pixi run setup` | `default` | `dev` |
+| 12.9 through 13.3 | `pixi run -e cu12 setup` | `cu12` | `dev-cu12` |
 
 <a id="set-up-on-arm64-hosts"></a>
 
-<details>
-<summary><b>ARM64 with NVIDIA driver R580 or newer (e.g., NVIDIA DGX Spark)</b></summary>
+On a GPU-less build or login node, set `CONDA_OVERRIDE_CUDA` to the selected
+environment's version (`13.4` or `12.9`) and `CONDA_OVERRIDE_CUDA_ARCH=8.0`
+when installing for a GPU node.
 
-```bash
-pixi run setup
-bash inference_demo.sh
-```
-
-Pixi picks the ARM64 packages automatically. The first setup builds Biotite
-and Biotraj from source using the Pixi toolchain.
-
-</details>
+Both environments use conda-forge GPU builds of PyTorch on x86-64 and ARM64.
+Pixi selects the host architecture automatically. On ARM64, the first setup
+builds Biotite and Biotraj from source using the Pixi toolchain.
 
 If you need to download assets separately, use the `download-assets` task.
 
@@ -131,18 +111,12 @@ pixi run download-assets
 <summary><b>Pixi environment overrides</b></summary>
 
 The demo launchers select an environment for the chosen GPU and driver. To
-use the x86-64 compatibility environment explicitly, pass `--env cu12` to
+use the CUDA 12.9 environment explicitly, pass `--env cu12` to
 the launcher or start `pixi shell -e cu12`. For a single Pixi command:
 
 ```bash
 pixi run -e cu12 cryozeta-detection json-run assets/examples/example.json output/example --device cuda
 ```
-
-| NVIDIA Linux driver | Host | Inference | Development |
-|---------------------|------|-----------|-------------|
-| R595 or newer | x86-64 | `default` | `dev` |
-| R570–R594 | x86-64 | `cu12` | `dev-cu12` |
-| R580 or newer | ARM64 | `default` | `dev` |
 
 For existing Pixi commands, replace `cu13` and `cu13-arm64` with `default`, or
 `dev-cu13` and `dev-cu13-arm64` with `dev`. The demo launchers still accept the
@@ -163,6 +137,7 @@ confidence outputs or help migrating an older command, see the
 pixi run --locked webui --workspace-dir /path/to/workspace
 ```
 
+For drivers reporting CUDA 12.9 through 13.3, add `-e cu12` to `pixi run`.
 `--workspace-dir` defaults to the current directory; the server writes each
 job's `<input_name>.json` and outputs under `<workspace>/outputs/<job_id>/`.
 Open <http://127.0.0.1:8501> to preview density maps, run predictions, track
@@ -413,8 +388,10 @@ See [WEIGHT_LICENSE.md](WEIGHT_LICENSE.md) for full terms.
 ### Install dev dependencies
 
 ```bash
-pixi install -e dev
+pixi install --locked -e dev
 ```
+
+Use `dev-cu12` in place of `dev` when the driver reports CUDA 12.9 through 13.3.
 
 ### Linting and formatting with Ruff
 

@@ -1,0 +1,31 @@
+name: Repository checks
+
+on: [pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  cpu:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: prefix-dev/setup-pixi@a0af7a228712d6121d37aba47adf55c1332c9c2e # v0.9.4
+        with:
+          pixi-version: v0.84.2
+          run-install: false
+      - run: pixi lock --check
+      - name: Check changed files
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: pixi exec -s 'python=3.12' -s 'prek>=0.3.2' prek run --from-ref "$BASE_SHA" --to-ref HEAD
+      - name: Test launchers and job handling
+        env:
+          PYTHONPATH: src
+        run: >-
+          pixi exec -s 'python=3.12' -s 'pytest>=9,<10' -s 'typer>=0.16'
+          python -m pytest -q tests/test_pixi_env_selection.py
+          tests/test_prepare_jobs.py tests/test_prepare_job_history.py

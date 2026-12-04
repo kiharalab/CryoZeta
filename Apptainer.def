@@ -20,6 +20,7 @@ From: ubuntu:24.04
     inference_demo.sh /app/CryoZeta/inference_demo.sh
     large_inference_demo.sh /app/CryoZeta/large_inference_demo.sh
     scripts/detect_pixi_env.sh /app/CryoZeta/scripts/detect_pixi_env.sh
+    scripts/checkout_teaser.sh /app/CryoZeta/scripts/checkout_teaser.sh
     src /app/CryoZeta/src
 
 %post
@@ -45,25 +46,27 @@ From: ubuntu:24.04
     herdr --version
 
     pixi_version=0.84.2
+    case "$(uname -m)" in
+        x86_64) pixi_sha=6d2a576bde0a7b26533a068fec0aea6e4ee21c36668efc1dc73fce90110906ae ;;
+        aarch64) pixi_sha=0957b6352d077bb3ffcce913f90b1e6cfbc6b98888a45d59ee2910e8c4811110 ;;
+    esac
     pixi_archive="pixi-$(uname -m)-unknown-linux-musl.tar.gz"
-    curl -fsSL "https://github.com/prefix-dev/pixi/releases/download/v${pixi_version}/${pixi_archive}" \
+    curl -fsSL --retry 3 "https://github.com/prefix-dev/pixi/releases/download/v${pixi_version}/${pixi_archive}" \
         -o /tmp/pixi.tar.gz
+    printf '%s  %s\n' "$pixi_sha" /tmp/pixi.tar.gz | sha256sum -c -
     tar -xzf /tmp/pixi.tar.gz -C /usr/local/bin pixi
     rm /tmp/pixi.tar.gz
 
     # Supply the virtual CUDA version while building on a host without a GPU.
     case '{{ CRYOZETA_ENV }}' in
-        default)
-            case "$(uname -m)" in
-                aarch64) export CONDA_OVERRIDE_CUDA=13.0 ;;
-                *) export CONDA_OVERRIDE_CUDA=13.2 ;;
-            esac
-            ;;
-        cu12) export CONDA_OVERRIDE_CUDA=12.8 ;;
+        default) export CONDA_OVERRIDE_CUDA=13.4 ;;
+        cu12) export CONDA_OVERRIDE_CUDA=12.9 ;;
         *) echo 'Use default or cu12 for CRYOZETA_ENV' >&2; exit 1 ;;
     esac
+    export CONDA_OVERRIDE_CUDA_ARCH=8.0
     export PIXI_CACHE_DIR=/tmp/cryozeta-pixi-cache
     cd /app/CryoZeta
+    find src -type d \( -name __pycache__ -o -name '*.egg-info' \) -prune -exec rm -rf {} +
     test -s src/cryozeta/runner/ui/dist/index.html
     pixi install --locked -e '{{ CRYOZETA_ENV }}'
     pixi run --locked -e '{{ CRYOZETA_ENV }}' build-teaser

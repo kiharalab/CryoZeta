@@ -49,7 +49,21 @@ Start the Web UI with `pixi run --locked webui` or `cryozeta-webui` in the
 active CryoZeta environment. This replaces `cryozeta-prepare ui`. Use the
 Apptainer `webui` subcommand in place of `prepare-ui`.
 
-Use a supported CUDA 12.8 or 13.2 environment. Remove legacy backend selector
+Use a supported CUDA 12.9 or 13.4 environment. PyTorch now comes from
+conda-forge. In an existing checkout that installed PyTorch from wheels,
+move the previous Pixi environments aside before installing. The conda package
+uses symlinks at paths that the wheel installed as directories.
+
+```bash
+mv .pixi/envs ".pixi/envs-before-conda-$(date +%s)"
+pixi install --locked
+```
+
+Use `pixi install --locked -e cu12` if `nvidia-smi` reports CUDA 12.9 through
+13.3. Run the `build-teaser` task in the selected environment to refresh the
+TEASER++ bindings.
+
+Remove legacy backend selector
 flags (`--use_cuequivariance_*`, `--use_opm_tilelang`,
 `--infer_setting.triangle_attention_backend`, `--infer_setting.use_fpf_trimul`,
 `--infer_setting.use_biokernels_trimul`, `--infer_setting.use_triton_trimul`,

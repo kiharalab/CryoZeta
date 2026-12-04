@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import base64
+import fcntl
 import hmac
 import http.server
 import json
@@ -13,8 +14,10 @@ import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 from collections.abc import Callable
+from contextlib import ExitStack, suppress
 from pathlib import Path
 from sys import float_info
 from threading import Event, Lock
@@ -24,6 +27,7 @@ from uuid import uuid4
 from cryozeta.runner.prepare_job_store import (
     JobRecord,
     JobStore,
+    default_store_path,
     parse_progress_line,
 )
 from cryozeta.runner.prepare_jobs import (
@@ -39,11 +43,13 @@ from cryozeta.runner.prepare_results import (
     extract_input_entries,
     handle_map_upload,
     list_server_maps,
+    max_map_upload_bytes,
     read_server_input,
     resolve_server_map,
     serve_preview_map,
     serve_result_artifact,
 )
+from cryozeta.utils.paths import validate_entry_names
 
 UI_DIR = Path(__file__).resolve().parent / "ui" / "dist"
 PROJECT_ROOT = Path(os.environ.get("PIXI_PROJECT_ROOT", UI_DIR.parents[4]))
@@ -136,6 +142,8 @@ def resolve_input_name(raw_input_name: object, entries: list) -> str:
 
 
 class _Server(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+
     def __init__(
         self,
         port: int,
@@ -166,17 +174,37 @@ class _Server(http.server.ThreadingHTTPServer):
         self.jobs: HerdrJobs | None = jobs
         self.sessions: dict[str, Job] = {}
         self._sessions_lock = Lock()
+        self._launch_lock = Lock()
+        self._clients_lock = Lock()
+        self._clients: set[socket.socket] = set()
         self._closed = Event()
-        self.store = JobStore(store_path, clock=clock)
-        try:
+        with ExitStack() as resources:
+            db_path = Path(store_path or default_store_path()).resolve()
+            if not read_only:
+                db_path.parent.mkdir(parents=True, exist_ok=True)
+                lock = resources.enter_context(
+                    db_path.with_name(db_path.name + ".lock").open("a")
+                )
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError as exc:
+                    raise ValueError(
+                        f"A writable Web UI already owns {db_path}"
+                    ) from exc
+            self.store = JobStore(db_path, clock=clock, read_only=read_only)
+            resources.callback(self.store.close)
             super().__init__((self.host, port), _Handler)
-            if self.jobs is None and discover_herdr and not read_only:
-                if executable := shutil.which("herdr"):
-                    self.jobs = HerdrJobs(executable)
-            self.reconcile_all()
-        except Exception:
-            self.store.close()
-            raise
+            resources.callback(super().server_close)
+            try:
+                if self.jobs is None and discover_herdr and not read_only:
+                    if executable := shutil.which("herdr"):
+                        self.jobs = HerdrJobs(executable)
+                self.reconcile_all()
+            except Exception:
+                if self.jobs is not None:
+                    self.jobs.close()
+                raise
+            self._resources = resources.pop_all()
 
     def _inspect_record(self, record: JobRecord) -> JobRuntimeStatus | None:
         with self._sessions_lock:
@@ -216,8 +244,49 @@ class _Server(http.server.ThreadingHTTPServer):
             input_entries=input_entries,
         )
 
+    def launch_job(
+        self, session: str, args: list[str], log: Path, input_entries: list[dict]
+    ):
+        with self._launch_lock:
+            if self._closed.is_set() or self.jobs is None:
+                raise OSError("The Web UI is shutting down")
+            job = self.jobs.launch(session, args, log)
+            try:
+                self.register_job(
+                    session, job, log.parent, log, input_entries=input_entries
+                )
+            except Exception:
+                self.jobs.terminate(job)
+                raise
+
     def uploads_dir(self) -> Path:
-        return self.store.db_path.parent / "uploads"
+        root = self.workspace_dir / "uploads"
+        if root.resolve() != root:
+            raise ValueError(
+                "The workspace uploads directory cannot be a symbolic link"
+            )
+        return root
+
+    def upload(self, handler: _Handler) -> None:
+        root = self.uploads_dir()
+        root.mkdir(exist_ok=True)
+        with (root / ".upload.lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                handler.close_connection = True
+                handler._respond(429, error="Another map upload is in progress")
+                return
+            quota = int(os.environ.get("CRYOZETA_UI_UPLOAD_QUOTA_BYTES", 16 * 1024**3))
+            used = sum(path.stat().st_size for path in root.iterdir() if path.is_file())
+            available = quota - used
+            if available <= 0:
+                handler.close_connection = True
+                handler._respond(413, error="Workspace upload quota exhausted")
+                return
+            handle_map_upload(
+                handler, root, max_bytes=min(max_map_upload_bytes(), available)
+            )
 
     def get_results(self, session: str) -> dict | None:
         record = self.get_job(session)
@@ -295,36 +364,51 @@ class _Server(http.server.ThreadingHTTPServer):
         )
         return True
 
-    def server_close(self):
-        if self._closed.is_set():
-            return
+    def process_request(self, request, client_address):
+        with self._clients_lock:
+            if not self._closed.is_set():
+                self._clients.add(request)
+                super().process_request(request, client_address)
+                return
+        self.shutdown_request(request)
+
+    def shutdown_request(self, request):
         try:
-            self.reconcile_all()
-        except Exception:
-            pass
-        self._closed.set()
-        try:
-            super().server_close()
+            super().shutdown_request(request)
         finally:
+            with self._clients_lock:
+                self._clients.discard(request)
+
+    def server_close(self):
+        with self._launch_lock:
+            if self._closed.is_set():
+                return
+            self._closed.set()
+            with self._clients_lock:
+                for client in self._clients:
+                    with suppress(OSError):
+                        client.shutdown(socket.SHUT_RDWR)
             try:
                 if self.jobs is not None:
                     self.jobs.close()
             finally:
                 try:
-                    self.store.reconcile_all(
-                        inspect_fn=None,
-                        runner_id=self.runner_id,
-                    )
-                except Exception:
-                    pass
-                self.store.close()
+                    if not self.read_only:
+                        self.store.reconcile_all(runner_id=self.runner_id)
+                finally:
+                    self._resources.close()
 
 
 class _Handler(http.server.SimpleHTTPRequestHandler):
     server: _Server
+    timeout = 30
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(UI_DIR), **kwargs)
+
+    def handle(self):
+        with suppress(BrokenPipeError, ConnectionResetError, TimeoutError):
+            super().handle()
 
     def parse_request(self):
         if not super().parse_request():
@@ -439,7 +523,7 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
         url = urlsplit(self.path)
         try:
             if url.path == "/api/uploads/map":
-                handle_map_upload(self, self.server.uploads_dir())
+                self.server.upload(self)
                 return
             payload = self._read_json()
             if url.path == "/api/launch":
@@ -492,6 +576,7 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
             raise ValueError(
                 "Input JSON and output paths are managed by the server; remove json_path and output_dir"
             )
+        validate_entry_names(entries)
         input_name = resolve_input_name(payload.get("input_name"), entries)
         gpu = config.get("gpu", "")
         seed = str(config.get("seeds") or "101")
@@ -533,7 +618,11 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
         extra_args.append("--save-map-predictions")
 
         workspace_dir = Path(self.server.workspace_dir).resolve()
-        outputs_root = (workspace_dir / "outputs").resolve()
+        outputs_root = workspace_dir / "outputs"
+        if outputs_root.resolve() != outputs_root:
+            raise ValueError(
+                "The workspace outputs directory cannot be a symbolic link"
+            )
         outputs_root.mkdir(parents=True, exist_ok=True)
         for _ in range(16):
             session = f"cryozeta-{uuid4().hex[:12]}"
@@ -570,17 +659,12 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
 
         json_path.write_text(json.dumps(entries, indent=4) + "\n", encoding="utf-8")
         log = output_dir / f"{session}.log"
-        job = jobs.launch(session, args, log)
-        if hasattr(self.server, "register_job"):
-            self.server.register_job(
-                session,
-                job,
-                output_dir,
-                log,
-                input_entries=extract_input_entries(entries, json_path),
+        if hasattr(self.server, "launch_job"):
+            self.server.launch_job(
+                session, args, log, extract_input_entries(entries, json_path)
             )
         else:
-            self.server.sessions[session] = job
+            self.server.sessions[session] = jobs.launch(session, args, log)
         self._respond(200, session=session, message="Prediction started")
 
     def _terminate(self, session):
@@ -621,7 +705,7 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
                 self.wfile.flush()
                 if self.server._closed.wait(timeout=1.0):
                     return
-        except (BrokenPipeError, ConnectionResetError):
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
             pass
 
 

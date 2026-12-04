@@ -153,7 +153,7 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="${PIXI_PROJECT_ROOT:-${SCRIPT_DIR}}"
 . "$SCRIPT_DIR/scripts/detect_pixi_env.sh"
 gpu_ids="${cli_gpu:-0}"
@@ -183,6 +183,7 @@ fi
 PIXI_RUN=(pixi run --manifest-path "${PROJECT_ROOT}" --no-install --frozen -e "${PIXI_ENV}")
 
 # Use the CUDA toolkit from the selected Pixi environment.
+# shellcheck disable=SC2016 # Expand CONDA_PREFIX inside the selected environment.
 PIXI_PREFIX="$("${PIXI_RUN[@]}" bash -c 'echo $CONDA_PREFIX')"
 export CUDA_HOME="${PIXI_PREFIX}"
 
@@ -214,7 +215,7 @@ echo "==> Project root: ${PROJECT_ROOT}"
 echo "==> Assets dir: ${ASSETS_DIR}"
 gpu_name=$(nvidia-smi --query-gpu=name --format=csv,noheader -i "${gpu_ids}" 2>/dev/null | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' || echo "unknown")
 gpu_cc=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader -i "${gpu_ids}" 2>/dev/null | tr -d '[:space:]' || echo "unknown")
-cuda_driver_ver=$(nvidia-smi 2>/dev/null | sed -n 's/.*CUDA Version: \([0-9.]*\).*/\1/p' || echo "unknown")
+cuda_driver_ver=$(nvidia-smi 2>/dev/null | sed -n -E 's/.*CUDA (UMD )?Version: *([0-9.]+).*/\2/p' | head -1)
 echo "==> GPU ${gpu_ids}: ${gpu_name} (compute capability ${gpu_cc})"
 echo "==> CUDA driver version: ${cuda_driver_ver}"
 
@@ -315,6 +316,10 @@ fi
 
 # Outputs to: ${dump_dir}/<name>/CryoZeta-Interpolate/seed_<seed>/
 if [ "$skip_inference" = false ] && [ "$mode" != "cryozeta" ]; then
+    allow_empty_interpolation=false
+    if [ "$mode" = combined ]; then
+        allow_empty_interpolation=true
+    fi
     emit_progress "trunk" "Starting CryoZeta-Interpolate inference" 0 null "blocks" null
     CUDA_VISIBLE_DEVICES=${gpu_ids} "${PIXI_RUN[@]}" cryozeta-inference \
     --seeds "${seed}" \
@@ -328,6 +333,7 @@ if [ "$skip_inference" = false ] && [ "$mode" != "cryozeta" ]; then
     --data.num_dl_workers 1 \
     --support_point_ratio "${support_point_ratio}" \
     --use_interpolation true \
+    --allow_empty_interpolation "${allow_empty_interpolation}" \
     --use_mask_filter "${use_mask_filter}" \
     --export_support_points "${export_support_points}" \
     --overwrite "${overwrite}"

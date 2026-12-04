@@ -48,7 +48,7 @@ unset _TEASER_BUILD_PY
 
 
 # Add Conda lib to LD_LIBRARY_PATH for TVM/CUDA to find libnvrtc
-export LD_LIBRARY_PATH="${CONDA_PREFIX}/lib:${LD_LIBRARY_PATH}"
+export LD_LIBRARY_PATH="${CONDA_PREFIX}/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
 # Triton needs ptxas on PATH and Blackwell-capable ptxas for sm_100+ GPUs
 if [ -x "${CONDA_PREFIX}/bin/ptxas" ]; then

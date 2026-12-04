@@ -19,7 +19,11 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, unquote
 from uuid import uuid4
 
-from cryozeta.utils.paths import get_assets_dir, resolve_asset_path
+from cryozeta.utils.paths import (
+    get_assets_dir,
+    is_safe_entry_name as _is_safe_entry_name,
+    resolve_asset_path,
+)
 
 if TYPE_CHECKING:
     from cryozeta.runner.prepare_job_store import JobRecord
@@ -82,14 +86,6 @@ def match_allowed_map_extension(filename: str) -> str | None:
         if lower.endswith(ext):
             return ext
     return None
-
-
-def _is_safe_entry_name(name: Any) -> bool:
-    if not isinstance(name, str) or not name or name in {".", ".."}:
-        return False
-    if "/" in name or "\\" in name or "\x00" in name:
-        return False
-    return not any(ord(ch) < 32 for ch in name)
 
 
 def _clean_contour_level(value: Any) -> float | None:

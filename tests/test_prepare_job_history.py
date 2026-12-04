@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import signal
+import socket
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -987,6 +988,70 @@ def test_real_herdr_states_progress_eta_and_missing_state_is_not_success(tmp_pat
         assert "event: done\ndata: finished\n\n" in sse
     finally:
         _stop_server(server2, thread2)
+
+
+def test_read_only_preview_preserves_live_job_and_writer_lock(tmp_path):
+    path = tmp_path / "state" / "jobs.db"
+    jobs = FakeJobs(tmp_path)
+    with _Server(0, store_path=path, workspace_dir=tmp_path, jobs=jobs) as writer:
+        log = tmp_path / "run.log"
+        job = jobs.launch("job", [], log)
+        writer.register_job("job", job, tmp_path, log)
+        with _Server(
+            0, store_path=path, workspace_dir=tmp_path, read_only=True
+        ) as viewer:
+            assert viewer.get_status("job")["state"] == "running"
+            with pytest.raises(ValueError, match="already owns"):
+                _Server(0, store_path=path, workspace_dir=tmp_path)
+        assert writer.get_status("job")["state"] == "running"
+        jobs.finish("job", 0)
+
+    original = path.read_bytes()
+    with _Server(0, store_path=path, workspace_dir=tmp_path, read_only=True) as viewer:
+        assert viewer.get_status("job")["state"] == "completed"
+        with _Server(0, store_path=path, workspace_dir=tmp_path, jobs=jobs) as writer:
+            assert path.read_bytes() == original
+            log = tmp_path / "next.log"
+            job = jobs.launch("next", [], log)
+            writer.register_job("next", job, tmp_path, log)
+            assert viewer.get_status("next")["state"] == "running"
+    absent = tmp_path / "absent" / "jobs.db"
+    with _Server(
+        0, store_path=absent, workspace_dir=tmp_path, read_only=True
+    ) as viewer:
+        assert viewer.list_jobs() == []
+    assert not absent.parent.exists()
+
+
+def test_shutdown_does_not_wait_for_idle_client(tmp_path):
+    jobs = FakeJobs(tmp_path)
+    server, thread = _start_server(tmp_path / "jobs.db", jobs=jobs)
+    with socket.create_connection(("127.0.0.1", server.server_port), timeout=2) as peer:
+        peer.sendall(b"GET / HTTP/1.1\r\n")
+        started = time.monotonic()
+        _stop_server(server, thread)
+        assert time.monotonic() - started < 2
+        assert jobs.closed
+
+
+@pytest.mark.parametrize("entries", [[{}], [None], [{"name": "a"}, {"name": "a"}]])
+def test_launch_rejects_invalid_entry_names_before_creating_jobs(tmp_path, entries):
+    jobs = FakeJobs(tmp_path)
+    server, thread = _start_server(
+        tmp_path / "jobs.db", jobs=jobs, workspace_dir=tmp_path
+    )
+    try:
+        code, _ = _request(
+            server.server_port,
+            "POST",
+            "/api/launch",
+            body={"entries": entries, "config": {"gpu": "0"}},
+        )
+        assert code == 400
+        assert not (tmp_path / "outputs").exists()
+        assert not jobs.launched
+    finally:
+        _stop_server(server, thread)
 
 
 def test_default_store_path_env_precedence(tmp_path, monkeypatch):

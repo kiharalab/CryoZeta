@@ -37,7 +37,11 @@ from cryozeta.em import (
 )
 from cryozeta.em.utils import _meanshiftpp_gpu_fallback
 from cryozeta.runner.prepare_results import write_support_points_cif
-from cryozeta.utils.paths import resolve_asset_path
+from cryozeta.utils.paths import (
+    resolve_asset_path,
+    resolve_entry_dir,
+    validate_entry_names,
+)
 from cryozeta.utils.progress import ProgressTracker, emit_progress, progress_context
 from cryozeta.utils.torch_utils import require_sm80
 
@@ -844,6 +848,14 @@ def json_run(
         data = json.load(f)
 
     base_output_path = Path(output_dir)
+    try:
+        names = validate_entry_names(data)
+        entry_dirs = [
+            resolve_entry_dir(base_output_path, name, "CryoZeta-Detection")
+            for name in names
+        ]
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="input_json") from exc
 
     config = CryoEMInferenceConfig(
         batch_size=batch_size,
@@ -856,45 +868,33 @@ def json_run(
     )
     inference = CryoEMInference(config)
 
-    for i, item in enumerate(data):
-        em_map_path = str(_resolve_input_map_path(item["map_path"], input_json_path))
-        name = item.get("name")
-        if name is None:
-            logger.error(
-                f"[batch {i + 1}/{len(data)}] 'name' missing for {em_map_path}, skipping"
-            )
-            continue
-        resolution = item.get("resolution")
-        contour_level = item.get("contour_level")
-        if resolution is None:
-            logger.error(
-                f"[batch {i + 1}/{len(data)}] 'resolution' missing for {em_map_path}, skipping"
-            )
-            continue
-        if contour_level is None:
-            logger.error(
-                f"[batch {i + 1}/{len(data)}] 'contour_level' missing for {em_map_path}, skipping"
-            )
-            continue
-        # Per-entry output directory: {output_dir}/{name}/CryoZeta-Detection/
-        entry_output_path = base_output_path / name / "CryoZeta-Detection"
-        entry_output_path.mkdir(parents=True, exist_ok=True)
-        # Update per-entry config values
-        inference.config.resolution = float(resolution)
-        inference.config.contour_level = float(contour_level)
-        logger.info(f"[batch {i + 1}/{len(data)}] Processing {em_map_path}")
-        entry_prefix = f"Entry {i + 1}/{len(data)}" if len(data) > 1 else ""
+    failures = 0
+    for i, (item, name, entry_output_path) in enumerate(
+        zip(data, names, entry_dirs, strict=True), 1
+    ):
+        entry_prefix = f"Entry {i}/{len(data)}" if len(data) > 1 else ""
         try:
+            map_path = _resolve_input_map_path(item["map_path"], input_json_path)
+            if not map_path.is_file():
+                raise FileNotFoundError(map_path)
+            inference.config.resolution = float(item["resolution"])
+            inference.config.contour_level = float(item["contour_level"])
+            entry_output_path.mkdir(parents=True, exist_ok=True)
+            logger.info(f"[batch {i}/{len(data)}] Processing {map_path}")
             with progress_context(entry_prefix):
                 inference.run_inference(
-                    mrc_path=Path(em_map_path),
+                    mrc_path=map_path,
                     output_dir=entry_output_path,
                     emdb_id=name,
                     overwrite=overwrite,
                 )
-        except Exception as e:
-            logger.error(f"[batch {i + 1}/{len(data)}] Failed on {em_map_path}: {e}")
+        except Exception as exc:
+            failures += 1
+            logger.error(f"[batch {i}/{len(data)}] Failed on {name}: {exc}")
 
+    if failures:
+        typer.echo(f"Detection failed for {failures} of {len(data)} entries", err=True)
+        raise typer.Exit(1)
     typer.echo(f"Batch inference completed. Results saved to {base_output_path}")
 
 

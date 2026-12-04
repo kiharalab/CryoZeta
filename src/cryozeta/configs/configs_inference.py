@@ -35,6 +35,7 @@ inference_configs = {
     # Opt-in visualization export: write non-pickle mmCIF files for the actual
     # selected and detected EM support points alongside dumped structures.
     "export_support_points": False,
+    "allow_empty_interpolation": False,
     # Density-support mask filtering: build a mask from the experimental map
     # (author-recommended contour level seed + Gaussian blur + Li re-threshold)
     # and exclude predicted residues outside the mask from the saved structures.

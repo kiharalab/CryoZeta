@@ -20,7 +20,7 @@ from biotite.structure.io import pdbx
 
 from cryozeta.configs.configs_inference import inference_configs
 from cryozeta.em.utils import write_coords_to_pdb
-from cryozeta.runner import inference as inference_runner, inference_detection
+from cryozeta.runner import combine, inference as inference_runner, inference_detection
 from cryozeta.runner.prepare_jobs import Job, JobRuntimeStatus
 from cryozeta.runner.prepare_json_ui import _Handler, _Server
 from cryozeta.runner.prepare_results import (
@@ -655,7 +655,7 @@ def test_map_upload_gzip_bounded_size_partial_cleanup_and_gates(tmp_path, monkey
     store_path = tmp_path / "state" / "jobs.db"
     server, thread = _start_server(store_path, jobs=None, password="pw")
     port = server.server_port
-    uploads_dir = store_path.parent / "uploads"
+    uploads_dir = server.workspace_dir / "uploads"
 
     try:
         raw_mrc = b"MRC_DATA_" * 64
@@ -763,6 +763,18 @@ def test_map_upload_gzip_bounded_size_partial_cleanup_and_gates(tmp_path, monkey
         )
         assert st == 413
         assert not list(uploads_dir.glob("*.part"))
+
+        monkeypatch.setenv("CRYOZETA_UI_UPLOAD_QUOTA_BYTES", str(len(gz_payload)))
+        st, _ = _request_json(
+            port,
+            "POST",
+            "/api/uploads/map",
+            body=b"more",
+            headers={"X-CryoZeta-Filename": "over-quota.mrc"},
+            password="pw",
+        )
+        assert st == 413
+        monkeypatch.delenv("CRYOZETA_UI_UPLOAD_QUOTA_BYTES")
 
         # Aborted / truncated raw socket upload cleans up partial .part file.
         with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
@@ -975,6 +987,72 @@ def test_server_map_picker_resolve_and_read_only_preview(tmp_path, monkeypatch):
         _stop_server(ro_server, ro_thread)
 
 
+@pytest.mark.parametrize("featurization_error", ["Invalid input features", ""])
+def test_inference_reports_failed_entries(tmp_path, monkeypatch, featurization_error):
+    input_json = tmp_path / "input.json"
+    input_json.write_text(json.dumps([{"name": "entry"}]), encoding="utf-8")
+    output = tmp_path / "output"
+    configs = SimpleNamespace(
+        input_json_path=input_json,
+        dump_dir=output,
+        use_interpolation=False,
+        use_mask_filter=False,
+        seeds=[101],
+        overwrite=False,
+    )
+    runner = SimpleNamespace(
+        stage_name="CryoZeta",
+        predict=Mock(side_effect=RuntimeError("Prediction failed")),
+    )
+    data = {
+        "sample_name": "entry",
+        "entity_poly_type": {},
+        "sample_index": 0,
+        "input_feature_dict": {},
+        "N_asym": np.int32(1),
+        "N_token": np.int32(2),
+        "N_atom": np.int32(3),
+        "N_msa": np.int32(1),
+    }
+
+    class Loader(list):
+        pass
+
+    loader = Loader([[(data, None, featurization_error)]])
+    loader.dataset = [data]
+    monkeypatch.setattr(inference_runner, "InferenceRunner", lambda _: runner)
+    monkeypatch.setattr(inference_runner, "seed_everything", lambda **kwargs: None)
+    monkeypatch.setattr(
+        inference_runner, "get_inference_dataloader", lambda **kwargs: loader
+    )
+    with pytest.raises(RuntimeError, match="Inference failed for 1"):
+        inference_runner.main(configs)
+    report = output / "entry" / "CryoZeta" / "ERR" / "entry.txt"
+    assert (featurization_error or "Prediction failed") in report.read_text()
+
+
+def test_combine_fails_when_no_scores_are_available(tmp_path):
+    from typer.testing import CliRunner
+
+    input_json = tmp_path / "input.json"
+    input_json.write_text(json.dumps([{"name": "entry"}]), encoding="utf-8")
+    result = CliRunner().invoke(
+        combine.app,
+        [
+            "--input-json-path",
+            str(input_json),
+            "--dump-dir",
+            str(tmp_path),
+            "--num-select",
+            "1",
+            "--seeds",
+            "101",
+        ],
+    )
+    assert result.exit_code == 1
+    assert "No structures selected" in result.output
+
+
 def test_detection_maps_discovery_lazy_gzip_containment_and_launch_wiring(
     tmp_path, monkeypatch
 ):
@@ -994,6 +1072,7 @@ def test_detection_maps_discovery_lazy_gzip_containment_and_launch_wiring(
 
     monkeypatch.setattr(inference_detection, "CryoEMInference", _FakeDetInference)
     sample_json = tmp_path / "det_input.json"
+    (tmp_path / "in.mrc").touch()
     sample_json.write_text(
         json.dumps(
             [
@@ -1013,6 +1092,15 @@ def test_detection_maps_discovery_lazy_gzip_containment_and_launch_wiring(
         ["json-run", str(sample_json), str(tmp_path / "det_out_default")],
     )
     assert res_default.exit_code == 0, res_default.output
+    missing = tmp_path / "in.mrc"
+    missing.unlink()
+    failed = runner.invoke(
+        inference_detection.app,
+        ["json-run", str(sample_json), str(tmp_path / "det_out_missing")],
+    )
+    assert failed.exit_code == 1
+    assert "Detection failed for 1 of 1 entries" in failed.output
+    missing.touch()
     assert captured_configs[-1].save_map_predictions is False
 
     res_opt_in = runner.invoke(

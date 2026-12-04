@@ -9,9 +9,9 @@ packages and build TEASER++.
 apptainer build --fakeroot CryoZeta-v0.3.0-cu13-x86_64.sif Apptainer.def
 ```
 
-Use the standard x86-64 image with NVIDIA driver R595 or newer. Build the
-x86-64 compatibility image for drivers R570–R594, or build the ARM64 image
-on ARM64 for driver R580 or newer.
+Use the `cu13` image when `nvidia-smi` reports CUDA 13.4 or newer. Use the
+`cu12` image when it reports CUDA 12.9 through 13.3. Build on the host
+architecture that will run the image.
 
 ```bash
 apptainer build --fakeroot --build-arg CRYOZETA_ENV=cu12 \
@@ -19,6 +19,8 @@ apptainer build --fakeroot --build-arg CRYOZETA_ENV=cu12 \
 # On an ARM64 build host
 apptainer build --fakeroot \
     CryoZeta-v0.3.0-cu13-arm64.sif Apptainer.def
+apptainer build --fakeroot --build-arg CRYOZETA_ENV=cu12 \
+    CryoZeta-v0.3.0-cu12-arm64.sif Apptainer.def
 ```
 
 See the [runtime requirements](../README.md#hardware-requirements) and
@@ -97,6 +99,15 @@ includes the assets directory and any extra roots specified in
 server or container. `CRYOZETA_MAX_MAP_UPLOAD_BYTES` sets the maximum transfer
 size, which defaults to 2 GiB.
 
+Map uploads are stored under `<workspace>/uploads`. The combined size limit
+is 16 GiB by default. Set `CRYOZETA_UI_UPLOAD_QUOTA_BYTES` to change it, and
+remove unused uploads from the workspace when needed. Keep maps referenced by
+jobs you want to reopen. To browse uploads from older installations, add the
+former state directory's `uploads` path to `CRYOZETA_UI_MAP_ROOTS`.
+
+Use one writable Web UI per state directory. Read-only previews can open the
+same job history alongside the writer.
+
 The image includes [Herdr](https://herdr.dev/) to manage jobs in the background. The browser provides the job controls. You can omit `--nv` and the assets mount when using only the JSON editor. For a remote host, forward the port with `ssh -L 8501:127.0.0.1:8501 user@host` before opening the page.
 
 From a native checkout, serve the bundled Web UI with Pixi.
@@ -114,6 +125,6 @@ Apptainer `webui` accepts the same options. Update commands from older
 images to use `webui` in place of `prepare-ui`.
 
 For a native checkout, install [Herdr 0.9.1 or newer](https://herdr.dev/) to launch jobs from the browser. Use
-`pixi run -e cu12 --locked webui` for the x86-64 compatibility setup.
+`pixi run -e cu12 --locked webui` with the CUDA 12.9 environment.
 The terminal JSON tool also provides `create`, `append`, and `validate`
 subcommands.
