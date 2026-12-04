@@ -42,6 +42,27 @@ def test_inference_support_point_target(monkeypatch, n_tokens, options, expected
     assert sampler_calls == [(expected, "test.pt")]
 
 
+def test_thinning_support_points_keeps_features_aligned():
+    mrc = MrcObject(
+        file_id="test",
+        ca_data=torch.arange(15).reshape(5, 3).float(),
+        aa_data=torch.rand(5, 28),
+        cluster=torch.arange(5),
+        ca_prob=torch.rand(5, 3),
+        interpolate_confidence=torch.rand(5, 5, 5, 3),
+    )
+    features = make_em_features(mrc, 3)
+    selected = features["cluster"]
+    assert selected.numel() == 3
+    torch.testing.assert_close(features["em_support_points"], mrc.ca_data[selected])
+    torch.testing.assert_close(features["aa_feature"], mrc.aa_data[selected])
+    torch.testing.assert_close(features["ca_prob"], mrc.ca_prob[selected])
+    torch.testing.assert_close(
+        features["interpolate_confidence"],
+        mrc.interpolate_confidence[selected][:, selected],
+    )
+
+
 def test_retaining_all_detection_points_skips_pairwise_sampling(monkeypatch):
     def fail(*args, **kwargs):
         pytest.fail("all detection points fit within the target")

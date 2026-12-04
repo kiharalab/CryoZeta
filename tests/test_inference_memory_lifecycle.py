@@ -105,7 +105,6 @@ def test_recycling_init_cuda_exact(monkeypatch, cycles):
     model.eval()
     model.configs = SimpleNamespace(
         infer_setting=SimpleNamespace(),
-        use_memory_efficient_kernel=False,
         use_lma=False,
         use_affinity=False,
     )

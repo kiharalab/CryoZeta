@@ -41,9 +41,6 @@ _JSON_PATH_KEYS = {
     "map_path",
     "em_file",
     "precomputed_msa_dir",
-    "msa_save_dir",
-    "pairing_db_fpath",
-    "non_pairing_db_fpath",
 }
 
 

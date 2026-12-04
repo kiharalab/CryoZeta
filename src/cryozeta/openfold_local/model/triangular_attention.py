@@ -142,8 +142,6 @@ class TriangleAttention(nn.Module):
         x: torch.Tensor,
         mask: torch.Tensor | None = None,
         chunk_size: int | None = None,
-        use_memory_efficient_kernel: bool = False,
-        use_deepspeed_evo_attention: bool = False,
         use_lma: bool = False,
         inplace_safe: bool = False,
     ) -> torch.Tensor:

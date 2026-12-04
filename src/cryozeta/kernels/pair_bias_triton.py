@@ -1,7 +1,6 @@
 """Fused inference projection from pair features to head-major attention biases."""
 
 import math
-import sys
 
 import torch
 import triton
@@ -65,9 +64,6 @@ def try_project_pair_bias(z, norm, linear):
         or z.stride(-1) != 1
         or torch.cuda.get_device_capability(z.device)[0] < 8
     ):
-        return None
-    deepspeed = sys.modules.get("deepspeed")
-    if deepspeed is not None and deepspeed.comm.comm.is_initialized():
         return None
     nq, nk, channels = z.shape[-3:]
     heads = linear.out_features

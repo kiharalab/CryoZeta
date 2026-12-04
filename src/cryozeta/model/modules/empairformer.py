@@ -104,8 +104,6 @@ class PairformerBlock(nn.Module):
         s: torch.Tensor | None,
         z: torch.Tensor,
         pair_mask: torch.Tensor,
-        use_memory_efficient_kernel: bool = False,
-        use_deepspeed_evo_attention: bool = False,
         use_lma: bool = False,
         inplace_safe: bool = False,
         chunk_size: int | None = None,
@@ -120,8 +118,6 @@ class PairformerBlock(nn.Module):
                 [..., N_token, N_token, c_z]
             pair_mask (torch.Tensor): pair mask
                 [..., N_token, N_token]
-            use_memory_efficient_kernel (bool): Legacy argument retained for compatibility.
-            use_deepspeed_evo_attention (bool): Legacy argument retained for compatibility.
             use_lma (bool): Whether to use low-memory attention. Defaults to False.
             inplace_safe (bool): Whether it is safe to use inplace operations. Defaults to False.
             chunk_size (Optional[int]): Chunk size for memory-efficient operations. Defaults to None.
@@ -220,8 +216,6 @@ class PairformerStack(nn.Module):
     def _prep_blocks(
         self,
         pair_mask: torch.Tensor | None,
-        use_memory_efficient_kernel: bool = False,
-        use_deepspeed_evo_attention: bool = False,
         use_lma: bool = False,
         inplace_safe: bool = False,
         chunk_size: int | None = None,
@@ -231,7 +225,6 @@ class PairformerStack(nn.Module):
             partial(
                 b,
                 pair_mask=pair_mask,
-                use_memory_efficient_kernel=use_memory_efficient_kernel,
                 use_lma=use_lma,
                 inplace_safe=inplace_safe,
                 chunk_size=chunk_size,
@@ -252,8 +245,6 @@ class PairformerStack(nn.Module):
         s: torch.Tensor,
         z: torch.Tensor,
         pair_mask: torch.Tensor,
-        use_memory_efficient_kernel: bool = False,
-        use_deepspeed_evo_attention: bool = False,
         use_lma: bool = False,
         inplace_safe: bool = False,
         chunk_size: int | None = None,
@@ -266,8 +257,6 @@ class PairformerStack(nn.Module):
                 [..., N_token, N_token, c_z]
             pair_mask (torch.Tensor): pair mask
                 [..., N_token, N_token]
-            use_memory_efficient_kernel (bool): Whether to use memory-efficient kernel. Defaults to False.
-            use_deepspeed_evo_attention (bool): Legacy argument retained for compatibility.
             use_lma (bool): Whether to use low-memory attention. Defaults to False.
             inplace_safe (bool): Whether it is safe to use inplace operations. Defaults to False.
             chunk_size (Optional[int]): Chunk size for memory-efficient operations. Defaults to None.
@@ -283,7 +272,6 @@ class PairformerStack(nn.Module):
             clear_cache_between_blocks = False
         blocks = self._prep_blocks(
             pair_mask=pair_mask,
-            use_memory_efficient_kernel=use_memory_efficient_kernel,
             use_lma=use_lma,
             inplace_safe=inplace_safe,
             chunk_size=chunk_size,
@@ -504,8 +492,6 @@ class MSABlock(nn.Module):
         m: torch.Tensor,
         z: torch.Tensor,
         pair_mask,
-        use_memory_efficient_kernel: bool = False,
-        use_deepspeed_evo_attention: bool = False,
         use_lma: bool = False,
         inplace_safe: bool = False,
         chunk_size: int | None = None,
@@ -518,8 +504,6 @@ class MSABlock(nn.Module):
                 [...,n_token, n_token, c_z]
             pair_mask (torch.Tensor): pair mask
                 [..., N_token, N_token]
-            use_memory_efficient_kernel (bool): Whether to use memory-efficient kernel. Defaults to False.
-            use_deepspeed_evo_attention (bool): Legacy argument retained for compatibility.
             use_lma (bool): Whether to use low-memory attention. Defaults to False.
             inplace_safe (bool): Whether it is safe to use inplace operations. Defaults to False.
             chunk_size (Optional[int]): Chunk size for memory-efficient operations. Defaults to None.
@@ -548,7 +532,6 @@ class MSABlock(nn.Module):
             s=None,
             z=z,
             pair_mask=pair_mask,
-            use_memory_efficient_kernel=use_memory_efficient_kernel,
             use_lma=use_lma,
             inplace_safe=inplace_safe,
             chunk_size=chunk_size,
@@ -641,8 +624,6 @@ class MSAModule(nn.Module):
     def _prep_blocks(
         self,
         pair_mask: torch.Tensor | None,
-        use_memory_efficient_kernel: bool = False,
-        use_deepspeed_evo_attention: bool = False,
         use_lma: bool = False,
         inplace_safe: bool = False,
         chunk_size: int | None = None,
@@ -652,7 +633,6 @@ class MSAModule(nn.Module):
             partial(
                 b,
                 pair_mask=pair_mask,
-                use_memory_efficient_kernel=use_memory_efficient_kernel,
                 use_lma=use_lma,
                 inplace_safe=inplace_safe,
                 chunk_size=chunk_size,
@@ -674,8 +654,6 @@ class MSAModule(nn.Module):
         z: torch.Tensor,
         s_inputs: torch.Tensor,
         pair_mask: torch.Tensor,
-        use_memory_efficient_kernel: bool = False,
-        use_deepspeed_evo_attention: bool = False,
         use_lma: bool = False,
         inplace_safe: bool = False,
         chunk_size: int | None = None,
@@ -690,8 +668,6 @@ class MSAModule(nn.Module):
                 [..., N_token, c_s_inputs]
             pair_mask (torch.Tensor): pair mask
                 [..., N_token, N_token]
-            use_memory_efficient_kernel (bool): Whether to use memory-efficient kernel. Defaults to False.
-            use_deepspeed_evo_attention (bool): Legacy argument retained for compatibility.
             use_lma (bool): Whether to use low-memory attention. Defaults to False.
             inplace_safe (bool): Whether it is safe to use inplace operations. Defaults to False.
             chunk_size (Optional[int]): Chunk size for memory-efficient operations. Defaults to None.
@@ -748,7 +724,6 @@ class MSAModule(nn.Module):
             clear_cache_between_blocks = False
         blocks = self._prep_blocks(
             pair_mask=pair_mask,
-            use_memory_efficient_kernel=use_memory_efficient_kernel,
             use_lma=use_lma,
             inplace_safe=inplace_safe,
             chunk_size=chunk_size,
@@ -831,8 +806,6 @@ class TemplateEmbedder(nn.Module):
         input_feature_dict: dict[str, Any],
         z: torch.Tensor,  # pylint: disable=W0613
         pair_mask: torch.Tensor = None,  # pylint: disable=W0613
-        use_memory_efficient_kernel: bool = False,  # pylint: disable=W0613
-        use_deepspeed_evo_attention: bool = False,  # pylint: disable=W0613
         use_lma: bool = False,  # pylint: disable=W0613
         inplace_safe: bool = False,  # pylint: disable=W0613
         chunk_size: int | None = None,  # pylint: disable=W0613
@@ -979,7 +952,6 @@ class EMPairformerBlock(nn.Module):
         p: torch.Tensor | None,
         pair_mask: torch.Tensor,
         chunk_size: int | None = None,
-        use_deepspeed_evo_attention: bool = False,
         use_lma: bool = False,
         use_flash: bool = False,
         inplace_safe: bool = False,
@@ -1012,7 +984,6 @@ class EMPairformerBlock(nn.Module):
             pz,
             z,
             chunk_size=_attn_chunk_size,
-            use_memory_efficient_kernel=False,
             use_lma=use_lma,
             inplace_safe=inplace_safe,
         )
@@ -1179,8 +1150,6 @@ class EMPairformerStack(nn.Module):
     def _prep_blocks(
         self,
         pair_mask: torch.Tensor | None,
-        use_memory_efficient_kernel: bool = False,
-        use_deepspeed_evo_attention: bool = False,
         use_lma: bool = False,
         inplace_safe: bool = False,
         chunk_size: int | None = None,
@@ -1192,7 +1161,6 @@ class EMPairformerStack(nn.Module):
             partial(
                 b,
                 pair_mask=pair_mask,
-                # use_memory_efficient_kernel=use_memory_efficient_kernel,
                 use_lma=use_lma,
                 use_flash=use_flash,
                 inplace_safe=inplace_safe,
@@ -1217,8 +1185,6 @@ class EMPairformerStack(nn.Module):
         pz: torch.Tensor,  # Point-residue representation
         p: torch.Tensor,  # Point pair representation
         pair_mask: torch.Tensor,
-        use_memory_efficient_kernel: bool = False,
-        use_deepspeed_evo_attention: bool = False,
         use_lma: bool = False,
         inplace_safe: bool = False,
         chunk_size: int | None = None,
@@ -1236,8 +1202,6 @@ class EMPairformerStack(nn.Module):
                 [..., N_token, N_token, c_z]
             pair_mask (torch.Tensor): pair mask
                 [..., N_token, N_token]
-            use_memory_efficient_kernel (bool): Whether to use memory-efficient kernel. Defaults to False.
-            use_deepspeed_evo_attention (bool): Legacy argument retained for compatibility.
             use_lma (bool): Whether to use low-memory attention. Defaults to False.
             inplace_safe (bool): Whether it is safe to use inplace operations. Defaults to False.
             chunk_size (Optional[int]): Chunk size for memory-efficient operations. Defaults to None.
@@ -1254,7 +1218,6 @@ class EMPairformerStack(nn.Module):
 
         blocks = self._prep_blocks(
             pair_mask=pair_mask,
-            use_memory_efficient_kernel=use_memory_efficient_kernel,
             use_lma=use_lma,
             inplace_safe=inplace_safe,
             chunk_size=chunk_size,

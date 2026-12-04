@@ -688,7 +688,6 @@ def parse_args() -> argparse.Namespace:
         default=DEFAULT_SUPPORT_POINT_RATIO,
         help="Target EM support points per model token in each stage.",
     )
-    p.add_argument("--use_deepspeed_evo_attention", default="false")
     p.add_argument(
         "--infer_setting.transition_chunk_budget_mib",
         dest="transition_chunk_budget_mib",

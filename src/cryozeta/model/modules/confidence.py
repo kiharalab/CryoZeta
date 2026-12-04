@@ -143,8 +143,6 @@ class ConfidenceHead(nn.Module):
         z_trunk: torch.Tensor,
         pair_mask: torch.Tensor,
         x_pred_coords: torch.Tensor,
-        use_memory_efficient_kernel: bool = False,
-        use_deepspeed_evo_attention: bool = False,
         use_lma: bool = False,
         inplace_safe: bool = False,
         chunk_size: int | None = None,
@@ -162,8 +160,6 @@ class ConfidenceHead(nn.Module):
                 [..., N_token, N_token]
             x_pred_coords (torch.Tensor): predicted coordinates
                 [..., N_sample, N_atoms, 3]
-            use_memory_efficient_kernel (bool, optional): Legacy argument retained for compatibility.
-            use_deepspeed_evo_attention (bool, optional): Legacy argument retained for compatibility.
             use_lma (bool, optional): Whether to use low-memory attention. Defaults to False.
             inplace_safe (bool, optional): Whether to use inplace operations. Defaults to False.
             chunk_size (Optional[int], optional): Chunk size for memory-efficient operations. Defaults to None.
@@ -216,7 +212,6 @@ class ConfidenceHead(nn.Module):
                     z_pair=z_trunk,
                     pair_mask=pair_mask,
                     x_pred_rep_coords=x_pred_rep_coords[..., i, :, :],
-                    use_memory_efficient_kernel=use_memory_efficient_kernel,
                     use_lma=use_lma,
                     inplace_safe=inplace_safe,
                     chunk_size=chunk_size,
@@ -271,8 +266,6 @@ class ConfidenceHead(nn.Module):
         z_pair: torch.Tensor,
         pair_mask: torch.Tensor,
         x_pred_rep_coords: torch.Tensor,
-        use_memory_efficient_kernel: bool = False,
-        use_deepspeed_evo_attention: bool = False,
         use_lma: bool = False,
         inplace_safe: bool = False,
         chunk_size: int | None = None,
@@ -295,7 +288,6 @@ class ConfidenceHead(nn.Module):
             s_trunk,
             z_pair,
             pair_mask,
-            use_memory_efficient_kernel=use_memory_efficient_kernel,
             use_lma=use_lma,
             inplace_safe=inplace_safe,
             chunk_size=chunk_size,

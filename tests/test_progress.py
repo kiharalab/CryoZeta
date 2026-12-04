@@ -227,7 +227,6 @@ def test_trunk_block_level_progress_and_exact_parity(monkeypatch, capsys):
     model.eval()
     model.configs = SimpleNamespace(
         infer_setting=SimpleNamespace(),
-        use_memory_efficient_kernel=False,
         use_lma=False,
         use_affinity=False,
     )
@@ -349,7 +348,6 @@ def test_fitting_progress_including_vesper_fallback(
     model.configs = SimpleNamespace(
         sample_diffusion={"N_sample": 2, "N_step": 2},
         infer_setting=SimpleNamespace(sample_diffusion_chunk_size=1),
-        use_memory_efficient_kernel=False,
         use_lma=False,
     )
     model.input_embedder = nn.Linear(2, 2)

@@ -53,9 +53,7 @@ fi
 # ── Step 2: nsys memory profiling ────────────────────────────────────────────
 echo "Starting nsys memory profiling..."
 
-PIXI_PYTHON="$(pixi run --frozen -e "${PIXI_ENV}" which python)"
-
-nsys profile \
+pixi run --frozen -e "${PIXI_ENV}" nsys profile \
     --trace=cuda,nvtx,osrt,cudnn,cublas \
     --cuda-memory-usage=true \
     --gpu-metrics-device=all \
@@ -64,7 +62,7 @@ nsys profile \
     --force-overwrite=true \
     --stats=true \
     -o "${REPORT_NAME}" \
-    "${PIXI_PYTHON}" scripts/profile_memory_nsys.py \
+    python scripts/profile_memory_nsys.py \
         --seeds ${seed} \
         --load_checkpoint_path ${checkpoint_path} \
         --em_file_dir "${OUTPUT_DIR}" \

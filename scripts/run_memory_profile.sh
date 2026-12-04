@@ -61,11 +61,10 @@ pixi run --frozen -e "${PIXI_ENV}" python scripts/profile_memory.py \
     --sample_diffusion.N_step ${N_step} \
     --data.num_dl_workers 1 \
     --use_interpolation false \
-    --overwrite true
+    --overwrite true \
+    "$@"
 
 echo ""
 echo "Memory profiling complete. Outputs:"
-echo "  ${OUTPUT_DIR}/memory_profile/memory_timeline.html  — interactive memory timeline"
-echo "  ${OUTPUT_DIR}/memory_profile/memory_snapshot.pickle — drag to https://pytorch.org/memory_viz"
-echo "  ${OUTPUT_DIR}/memory_profile/memory_trace.json      — open at https://ui.perfetto.dev"
-echo "  ${OUTPUT_DIR}/memory_profile/memory_stacks.txt      — for flamegraph generation"
+echo "  ${OUTPUT_DIR}/memory_profile/memory_trace.json    — open at https://ui.perfetto.dev"
+echo "Pass --record_history to also save the memory timeline and allocator snapshot with stacks."

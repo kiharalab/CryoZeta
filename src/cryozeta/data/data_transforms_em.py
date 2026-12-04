@@ -33,7 +33,7 @@ from cryozeta.data.data_em import (
     PointPairRepresentationEmbedding,
     pointResiduePairRepresentationEmbedding,
 )
-from cryozeta.utils import em_utils
+from cryozeta.utils.em_utils import sample_support_points
 
 # ---------------------------------------------------------------------------
 # Type aliases
@@ -177,9 +177,7 @@ def make_em_features(
         support_points = mrc.ca_data
         mask = slice(None)
     else:
-        support_points, mask = em_utils.sample_support_points_v2(
-            N=n_supportpoints, indices_set=mrc.ca_data
-        )
+        support_points, mask = sample_support_points(mrc.ca_data, n_supportpoints)
     logger.info(
         "EM support points: {} selected from {} detected",
         support_points.size(0),
@@ -222,7 +220,7 @@ def _apply_index_selection(
     )
 
 
-def crop_cryoem_map_v2(
+def crop_cryoem_map(
     support_points: torch.Tensor,
     ca: torch.Tensor,
     m_conf: torch.Tensor | None,
@@ -321,7 +319,7 @@ def get_pointpair(
 
     # Crop the cryo-EM map around ground-truth CA positions
     if ca is not None:
-        support_points, m_conf, cluster, ca_prob, aa_feature = crop_cryoem_map_v2(
+        support_points, m_conf, cluster, ca_prob, aa_feature = crop_cryoem_map(
             support_points,
             ca,
             m_conf,

@@ -14,7 +14,6 @@
 # limitations under the License.
 import importlib
 import math
-import sys
 from collections.abc import Callable
 
 import numpy as np
@@ -180,10 +179,6 @@ class Linear(nn.Linear):
 
     def forward(self, input: torch.Tensor) -> torch.Tensor:
         d = input.dtype
-        deepspeed = sys.modules.get("deepspeed")
-        deepspeed_is_initialized = (
-            deepspeed is not None and deepspeed.comm.comm.is_initialized()
-        )
         if self.precision is not None:
             with torch.amp.autocast(device_type="cuda", enabled=False):
                 bias = (
@@ -197,7 +192,7 @@ class Linear(nn.Linear):
                     bias,
                 ).to(dtype=d)
 
-        if d is torch.bfloat16 and not deepspeed_is_initialized:
+        if d is torch.bfloat16:
             with torch.amp.autocast(device_type="cuda", enabled=False):
                 bias = self.bias.to(dtype=d) if self.bias is not None else None
                 return nn.functional.linear(input, self.weight.to(dtype=d), bias)
@@ -217,14 +212,10 @@ class OpenFoldLayerNorm(nn.Module):
 
     def forward(self, x):
         d = x.dtype
-        deepspeed = sys.modules.get("deepspeed")
-        deepspeed_is_initialized = (
-            deepspeed is not None and deepspeed.comm.comm.is_initialized()
-        )
         preserve_dtype = d is torch.bfloat16 or (
             d is torch.float16 and x.is_cuda and not torch.is_grad_enabled()
         )
-        if preserve_dtype and not deepspeed_is_initialized:
+        if preserve_dtype:
             with torch.amp.autocast(device_type="cuda", enabled=False):
                 out = nn.functional.layer_norm(
                     x,
@@ -257,11 +248,7 @@ def softmax_no_cast(t: torch.Tensor, dim: int = -1) -> torch.Tensor:
     type bfloat16
     """
     d = t.dtype
-    deepspeed = sys.modules.get("deepspeed")
-    deepspeed_is_initialized = (
-        deepspeed is not None and deepspeed.comm.comm.is_initialized()
-    )
-    if d is torch.bfloat16 and not deepspeed_is_initialized:
+    if d is torch.bfloat16:
         with torch.amp.autocast(device_type="cuda", enabled=False):
             s = torch.nn.functional.softmax(t, dim=dim)
     else:
@@ -531,8 +518,6 @@ class Attention(nn.Module):
         q_x: torch.Tensor,
         kv_x: torch.Tensor,
         biases: list[torch.Tensor] | None = None,
-        use_memory_efficient_kernel: bool = False,
-        use_deepspeed_evo_attention: bool = False,
         use_lma: bool = False,
         lma_q_chunk_size: int = DEFAULT_LMA_Q_CHUNK_SIZE,
         lma_kv_chunk_size: int = DEFAULT_LMA_KV_CHUNK_SIZE,
@@ -549,10 +534,6 @@ class Attention(nn.Module):
                 [*, K, C_k] key data
             biases:
                 List of biases that broadcast to [*, H, Q, K]
-            use_memory_efficient_kernel:
-                Accepted for older callers. Uses the selected attention backend.
-            use_deepspeed_evo_attention:
-                Accepted for older callers. Native attention is used.
             use_lma:
                 Whether to use low-memory attention (Staats & Rabe 2021). If
                 none of the "use_<...>" flags are True, a stock PyTorch

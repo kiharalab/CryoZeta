@@ -267,15 +267,14 @@ The `msa` object has the following fields:
 
 > **Note:** DNA sequences do not require MSA information.
 >
-> For **protein** and **RNA** inference, the current repository expects an `msa`
-> block to be present for those chains. In practice, the most common setup is to
-> provide `precomputed_msa_dir` with pre-generated `.a3m` files.
+> When MSA features are enabled, provide `msa.precomputed_msa_dir` for each
+> participating protein or RNA sequence. Use `--use_msa false` to run without
+> MSA features or `--enable_rna_msa false` to disable RNA MSA features.
 
 #### Preparing Your Own MSA
 
-This repository currently does **not** provide a bundled MSA-generation script.
-If you are preparing your own inputs, generate the MSA files separately and then
-set `precomputed_msa_dir` in the input JSON.
+CryoZeta reads precomputed MSAs. Generate the `.a3m` files separately and set
+`precomputed_msa_dir` in the input JSON.
 
 Recommended external tools:
 

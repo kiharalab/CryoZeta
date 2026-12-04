@@ -12,12 +12,10 @@
 # code remains under Apache-2.0; the combined work is distributed
 # under GPLv3.
 
-import os
-import shutil
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
-from os.path import exists as opexists, join as opjoin
+from os.path import exists as opexists, isdir, join as opjoin
 from typing import Any
 
 import numpy as np
@@ -34,7 +32,6 @@ from cryozeta.data.msa_utils import (
     load_and_process_msa,
     make_sequence_features,
     merge_features_from_prot_rna,
-    msa_parallel,
     pair_and_merge,
     rna_merge,
 )
@@ -222,25 +219,23 @@ def merge_all_chain_features(
 
 
 class InferenceMSAFeaturizer:
-    # Now we only support protein msa in inference
-
     @staticmethod
-    def process_prot_single_sequence(
+    def process_precomputed_msa(
         sequence: str,
         description: str,
         is_homomer_or_monomer: bool,
-        msa_dir: str | None,
+        msa_dir: str,
         pairing_db: str,
         msa_entity_type: str = "prot",
     ) -> FeatureDict:
         """
-        Processes a single protein sequence to generate sequence and MSA features.
+        Load precomputed alignments and build sequence and MSA features.
 
         Args:
             sequence (str): The input protein sequence.
             description (str): Description of the sequence, typically the PDB name.
             is_homomer_or_monomer (bool): Indicates if the sequence is a homomer or monomer.
-            msa_dir (Union[str, None]): Directory containing the MSA files, or None if no pre-computed MSA is provided.
+            msa_dir (str): Directory containing the precomputed MSA files.
             pairing_db (str): Database used for pairing.
 
         Returns:
@@ -249,19 +244,14 @@ class InferenceMSAFeaturizer:
         Raises:
             AssertionError: If the pairing MSA file does not exist when `is_homomer_or_monomer` is False.
         """
-        # For non-pairing MSA
-        if msa_dir is None:
-            # No pre-computed MSA was provided, and the MSA search failed
-            raw_msa_paths = []
-        else:
-            raw_msa_paths = [
-                opjoin(
-                    msa_dir,
-                    "mmseqs_other_hits.a3m"
-                    if msa_entity_type == "prot"
-                    else "rnacentral.a3m",
-                )
-            ]
+        raw_msa_paths = [
+            opjoin(
+                msa_dir,
+                "mmseqs_other_hits.a3m"
+                if msa_entity_type == "prot"
+                else "rnacentral.a3m",
+            )
+        ]
         pdb_name = description
 
         sequence_features = process_single_sequence(
@@ -352,71 +342,41 @@ class InferenceMSAFeaturizer:
             sequence_to_entity[seq].append(entity_id)
 
         sequence_to_features: dict[str, dict[str, Any]] = {}
-        msa_sequences = {}
-        msa_dirs = {}
-        for idx, (sequence, entity_id_list) in enumerate(sequence_to_entity.items()):
-            msa_info = bioassembly[int(entity_id_list[0]) - 1][chain_type]["msa"]
-            msa_dir = msa_info.get("precomputed_msa_dir", None)
-            if msa_dir is not None:
-                assert opexists(msa_dir), (
-                    f"The provided precomputed MSA path of entities {entity_id_list} does not exists: \n{msa_dir}"
-                )
-                msa_dirs[idx] = msa_dir
-            else:
-                pairing_db_fpath = msa_info.get("pairing_db_fpath", None)
-                non_pairing_db_fpath = msa_info.get("non_pairing_db_fpath", None)
-                assert pairing_db_fpath is not None, (
-                    "Path of pairing MSA database is not given."
-                )
-                assert non_pairing_db_fpath is not None, (
-                    "Path of non-pairing MSA database is not given."
-                )
-                assert msa_info["pairing_db"] in ["uniprot", "", None], (
-                    f"Using {msa_info['pairing_db']} as the source for MSA pairing "
-                    f"is not supported in online MSA searching."
-                )
-
-                msa_info["pairing_db"] = "uniprot"
-                msa_sequences[idx] = (sequence, pairing_db_fpath, non_pairing_db_fpath)
-        if len(msa_sequences) > 0:
-            msa_dirs.update(msa_parallel(msa_sequences))
-
-        for idx, (sequence, entity_id_list) in enumerate(sequence_to_entity.items()):
+        for sequence, entity_id_list in sequence_to_entity.items():
             if len(entity_id_list) > 1:
                 logger.info(
                     f"Entities {entity_id_list} correspond to the same sequence."
                 )
-            msa_info = bioassembly[int(entity_id_list[0]) - 1][chain_type]["msa"]
-            msa_dir = msa_dirs[idx]
+            msa_info = (
+                bioassembly[int(entity_id_list[0]) - 1][chain_type].get("msa") or {}
+            )
+            msa_dir = msa_info.get("precomputed_msa_dir")
+            if not msa_dir:
+                raise ValueError(
+                    f"Entities {entity_id_list} require msa.precomputed_msa_dir when MSA is enabled"
+                )
+            if not isdir(msa_dir):
+                raise ValueError(
+                    f"Precomputed MSA directory for entities {entity_id_list} does not exist: {msa_dir}"
+                )
 
             description = f"entity_{'_'.join(map(str, entity_id_list))}"
-            sequence_feat = InferenceMSAFeaturizer.process_prot_single_sequence(
+            sequence_feat = InferenceMSAFeaturizer.process_precomputed_msa(
                 sequence=sequence,
                 description=description,
                 is_homomer_or_monomer=is_homomer_or_monomer,
                 msa_dir=msa_dir,
-                pairing_db=msa_info["pairing_db"],
+                pairing_db=msa_info.get("pairing_db", "uniref100"),
                 msa_entity_type=msa_entity_type,
             )
             sequence_feat = convert_monomer_features(sequence_feat)
             sequence_to_features[sequence] = sequence_feat
-            if msa_dir and opexists(msa_dir) and idx in msa_sequences.keys():
-                if (msa_save_dir := msa_info.get("msa_save_dir", None)) is not None:
-                    if opexists(dst_dir := opjoin(msa_save_dir, str(idx + 1))):
-                        shutil.rmtree(dst_dir)
-                    shutil.copytree(msa_dir, dst_dir)
-                    for fname in os.listdir(dst_dir):
-                        if not fname.endswith(".a3m"):
-                            os.remove(opjoin(dst_dir, fname))
-                else:
-                    shutil.rmtree(msa_dir)
 
         all_chain_features = {
             asym_id_int: deepcopy(
                 sequence_to_features[entity_id_to_sequence[entity_id]]
             )
             for asym_id_int, entity_id in asym_to_entity_id.items()
-            if seq in sequence_to_features
         }
         if len(all_chain_features) == 0:
             return None

@@ -482,8 +482,8 @@ def main(configs: Any) -> None:
         raise RuntimeError(f"Inference failed for {failures} entry/seed runs")
 
 
-def cli():
-    """Entry point for the cryozeta-inference console script."""
+def parse_inference_configs():
+    """Parse command-line settings shared by inference and profiling."""
     configs = {**configs_base, **{"data": data_configs}, **inference_configs}
     configs = parse_configs(
         configs=configs,
@@ -495,7 +495,12 @@ def cli():
         configs.model.input_embedder.p_dim = 114
     else:
         configs.model.input_embedder.p_dim = 99
-    main(configs)
+    return configs
+
+
+def cli():
+    """Entry point for the cryozeta-inference console script."""
+    main(parse_inference_configs())
 
 
 if __name__ == "__main__":
