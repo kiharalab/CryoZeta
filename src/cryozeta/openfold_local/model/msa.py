@@ -216,8 +216,6 @@ class MSAAttention(nn.Module):
         z: torch.Tensor | None = None,
         mask: torch.Tensor | None = None,
         chunk_size: int | None = None,
-        use_memory_efficient_kernel: bool = False,
-        use_deepspeed_evo_attention: bool = False,
         use_lma: bool = False,
         use_flash: bool = False,
         inplace_safe: bool = False,
@@ -237,10 +235,6 @@ class MSAAttention(nn.Module):
                 Size of chunks into which the inputs are split along their
                 batch dimensions. A low value decreases memory overhead at the
                 cost of slower execution. Chunking is not performed by default.
-            use_memory_efficient_kernel:
-                Legacy flag that disables automatic SDPA selection for MSA.
-            use_deepspeed_evo_attention:
-                Accepted for older callers.
         """
         if _chunk_logits is not None:
             return self._chunked_msa_attn(
@@ -265,7 +259,6 @@ class MSAAttention(nn.Module):
                 and self.pair_bias
                 and m.is_cuda
                 and not torch.is_grad_enabled()
-                and not use_memory_efficient_kernel
                 and not use_lma
             )
             if use_sdpa and max(m.ndim, z.ndim) > 3:
@@ -393,7 +386,6 @@ class MSAColumnAttention(nn.Module):
         m: torch.Tensor,
         mask: torch.Tensor | None = None,
         chunk_size: int | None = None,
-        use_deepspeed_evo_attention: bool = False,
         use_lma: bool = False,
         use_flash: bool = False,
     ) -> torch.Tensor:

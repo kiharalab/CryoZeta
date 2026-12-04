@@ -1,8 +1,8 @@
 # CryoZeta
 
-[![Version](https://img.shields.io/badge/version-0.2.0-blue)](pyproject.toml)
+[![Version](https://img.shields.io/badge/version-0.3.0-blue)](pyproject.toml)
 [![Python](https://img.shields.io/badge/python-3.12-blue?logo=python)](https://python.org)
-[![CUDA](https://img.shields.io/badge/CUDA-13.2%20%7C%2012.8-green?logo=nvidia)](https://developer.nvidia.com/cuda-toolkit)
+[![CUDA](https://img.shields.io/badge/CUDA-13.4%20%7C%2012.9-green?logo=nvidia)](https://developer.nvidia.com/cuda-toolkit)
 [![pixi](https://img.shields.io/badge/pixi-0.84.2-blue?logo=pixi)](https://pixi.sh)
 [![Ruff](https://img.shields.io/badge/Ruff-0.15.1-yellow?logo=ruff)](https://github.com/astral-sh/ruff)
 [![prek](https://img.shields.io/badge/prek-0.3.2-green?logo=git)](https://github.com/kawarabiyu/prek)
@@ -18,14 +18,22 @@ Kihara Lab EM server: https://em.kiharalab.org/algorithm/CryoZeta
 
 ## News
 
-### 2026-12-02 — CryoZeta 0.2.0
+### CryoZeta 0.3.0
 
-CryoZeta selects optimized CUDA kernels automatically. Confidence outputs are opt-in. The default setup supports x86-64 and ARM64, including NVIDIA DGX Spark.
+CryoZeta 0.3.0 adds a Web UI, automatically selects Triton kernels for
+eligible CUDA operations, and replaces the fixed 2,000-point cap with a
+configurable support-point ratio (default `0.9`).
 
-- **A100 80 GB** — 7LS5, **6,966 tokens**, 2 h 53 min from map detection to export.
-- **RTX A6000 48 GB** — 9PHF, **5,250 tokens**, 3 h 46 min from feature generation to export with cached detection results.
+**Largest tested assembly on NVIDIA A100 PCIe 80 GB:** 6VQ9 completed in
+about **1 h 45 min** from map detection to CIF export with **5,566 tokens**
+and **4,618 support points**. MSA preparation was excluded.
 
-Both runs used one GPU and precomputed MSAs. Timings exclude MSA preparation.
+When upgrading from 0.2.x, install the environment that matches your NVIDIA
+driver as described in [Setup](#setup). Remove `--use_memory_efficient_kernel`
+and `--use_deepspeed_evo_attention` from saved launch commands. CryoZeta reads
+precomputed `.a3m` files through `msa.precomputed_msa_dir` for chains with MSA
+features enabled. Generate those files separately or disable MSA features as
+described in [Prepare Input JSON](#prepare-input-json).
 
 ### 2026-04-22 — Apptainer packaging
 
@@ -47,7 +55,7 @@ Estimated time: < 15 minutes
 
 - NVIDIA GPU with **compute capability 8.0 or newer (SM80+)** and at least 32 GB of GPU memory.
 - Linux x86-64 with glibc 2.31 or newer, or ARM64 with glibc 2.35 or newer.
-- NVIDIA Linux driver **R595 or newer** for the standard x86-64 setup, **R570 or newer** for the x86-64 compatibility setup, or **R580 or newer** on ARM64. Check your installed driver with `nvidia-smi --query-gpu=driver_version --format=csv,noheader`.
+- NVIDIA Linux driver that reports **CUDA 12.9 or newer** in `nvidia-smi`. Use the standard environment when it reports CUDA 13.4 or newer.
 
 ### 1. Install host tools and Pixi
 
@@ -85,40 +93,20 @@ cd CryoZeta
 
 Choose the setup for your machine. Each setup installs dependencies, downloads the weights and examples, and builds [TEASER++](https://github.com/MIT-SPARK/TEASER-plusplus).
 
-<details>
-<summary><b>x86-64 with NVIDIA driver R595 or newer</b></summary>
-
-```bash
-pixi run setup
-```
-
-</details>
-
-<details>
-<summary><b>x86-64 with NVIDIA driver R570–R594</b></summary>
-
-```bash
-pixi run -e cu12 setup
-```
-
-If an existing command selects `cu11` or `dev-cu11`, update it to use `default` or `cu12`.
-
-</details>
+| CUDA reported by `nvidia-smi` | Setup command | Inference | Development |
+| ----------------------------- | ------------- | --------- | ----------- |
+| 13.4 or newer | `pixi run setup` | `default` | `dev` |
+| 12.9 through 13.3 | `pixi run -e cu12 setup` | `cu12` | `dev-cu12` |
 
 <a id="set-up-on-arm64-hosts"></a>
 
-<details>
-<summary><b>ARM64 with NVIDIA driver R580 or newer (e.g., NVIDIA DGX Spark)</b></summary>
+On a GPU-less build or login node, set `CONDA_OVERRIDE_CUDA` to the selected
+environment's version (`13.4` or `12.9`) and `CONDA_OVERRIDE_CUDA_ARCH=8.0`
+when installing for a GPU node.
 
-```bash
-pixi run setup
-bash inference_demo.sh
-```
-
-Pixi picks the ARM64 packages automatically. The first setup builds Biotite
-and Biotraj from source using the Pixi toolchain.
-
-</details>
+Both environments use conda-forge GPU builds of PyTorch on x86-64 and ARM64.
+Pixi selects the host architecture automatically. On ARM64, the first setup
+builds Biotite and Biotraj from source using the Pixi toolchain.
 
 If you need to download assets separately, use the `download-assets` task.
 
@@ -130,18 +118,12 @@ pixi run download-assets
 <summary><b>Pixi environment overrides</b></summary>
 
 The demo launchers select an environment for the chosen GPU and driver. To
-use the x86-64 compatibility environment explicitly, pass `--env cu12` to
+use the CUDA 12.9 environment explicitly, pass `--env cu12` to
 the launcher or start `pixi shell -e cu12`. For a single Pixi command:
 
 ```bash
 pixi run -e cu12 cryozeta-detection json-run assets/examples/example.json output/example --device cuda
 ```
-
-| NVIDIA Linux driver | Host | Inference | Development |
-|---------------------|------|-----------|-------------|
-| R595 or newer | x86-64 | `default` | `dev` |
-| R570–R594 | x86-64 | `cu12` | `dev-cu12` |
-| R580 or newer | ARM64 | `default` | `dev` |
 
 For existing Pixi commands, replace `cu13` and `cu13-arm64` with `default`, or
 `dev-cu13` and `dev-cu13-arm64` with `dev`. The demo launchers still accept the
@@ -156,8 +138,18 @@ confidence outputs or help migrating an older command, see the
 
 ## Usage
 
-The browser-based input editor supports JSON import and export, launching a
-prediction, and following its logs. See the [native and Apptainer GUI instructions](docs/apptainer.md#prepare-input-in-a-browser).
+### Web UI
+
+```bash
+pixi run --locked webui --workspace-dir /path/to/workspace
+```
+
+For drivers reporting CUDA 12.9 through 13.3, add `-e cu12` to `pixi run`.
+`--workspace-dir` defaults to the current directory; the server writes each
+job's `<input_name>.json` and outputs under `<workspace>/outputs/<job_id>/`.
+Open <http://127.0.0.1:8501> to preview density maps, run predictions, track
+jobs, and inspect fitted structures in Mol\*. For LAN access and container
+commands, see the [Web UI guide](docs/apptainer.md#cryozeta-web-ui).
 
 ### Quick Start
 
@@ -178,6 +170,22 @@ See [Density-Support Mask Filtering](#density-support-mask-filtering) below.
 After setup, `inference_demo.sh`, `large_inference_demo.sh`, and the
 `cryozeta-*` entry points can be run both inside the CryoZeta repository root
 and from outside it.
+
+### Adjust EM support points
+
+By default, inference targets 0.9 support points per model token, rounded
+down to at least one, and uses all available points if fewer were detected.
+Lower the ratio to reduce point-pair GPU memory. Staged inference applies
+the ratio to the token count and available points of each stage.
+
+```bash
+bash /path/to/CryoZeta/inference_demo.sh --support-point-ratio 0.75
+bash /path/to/CryoZeta/large_inference_demo.sh --example 9nb5 --support-point-ratio 0.75
+```
+
+In the Web UI, set **Support Point Ratio** in **Run Configuration**. See the
+[inference settings guide](docs/inference-kernels.md#em-support-points)
+for all interfaces.
 
 ### Large Structure Inference
 
@@ -266,15 +274,14 @@ The `msa` object has the following fields:
 
 > **Note:** DNA sequences do not require MSA information.
 >
-> For **protein** and **RNA** inference, the current repository expects an `msa`
-> block to be present for those chains. In practice, the most common setup is to
-> provide `precomputed_msa_dir` with pre-generated `.a3m` files.
+> When MSA features are enabled, provide `msa.precomputed_msa_dir` for each
+> participating protein or RNA sequence. Use `--use_msa false` to run without
+> MSA features or `--enable_rna_msa false` to disable RNA MSA features.
 
 #### Preparing Your Own MSA
 
-This repository currently does **not** provide a bundled MSA-generation script.
-If you are preparing your own inputs, generate the MSA files separately and then
-set `precomputed_msa_dir` in the input JSON.
+CryoZeta reads precomputed MSAs. Generate the `.a3m` files separately and set
+`precomputed_msa_dir` in the input JSON.
 
 Recommended external tools:
 
@@ -387,8 +394,10 @@ See [WEIGHT_LICENSE.md](WEIGHT_LICENSE.md) for full terms.
 ### Install dev dependencies
 
 ```bash
-pixi install -e dev
+pixi install --locked -e dev
 ```
+
+Use `dev-cu12` in place of `dev` when the driver reports CUDA 12.9 through 13.3.
 
 ### Linting and formatting with Ruff
 

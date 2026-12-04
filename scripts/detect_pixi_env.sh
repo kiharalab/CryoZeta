@@ -12,14 +12,6 @@ cuda_version_to_env() (
             return 1
             ;;
     esac
-    case "$env" in
-        cu12|dev-cu12)
-            if [ "$(uname -m)" = aarch64 ]; then
-                printf "Pixi environment '%s' is unavailable on ARM64. Use default or dev.\n" "$1" >&2
-                return 1
-            fi
-            ;;
-    esac
     echo "$env"
 )
 
@@ -39,16 +31,9 @@ detect_pixi_env() (
             return 1
             ;;
     esac
-    if [ "$(uname -m)" = aarch64 ]; then
-        if [ "$min" -ge 8 ] && [ "$version" -ge 1300 ]; then
-            echo default
-        else
-            echo "ARM64 needs compute capability >= 8.0 and a CUDA 13 driver (found $caps, driver CUDA $driver_major.$driver_minor)" >&2
-            return 1
-        fi
-    elif [ "$min" -ge 8 ] && [ "$version" -ge 1302 ]; then
+    if [ "$min" -ge 8 ] && [ "$version" -ge 1304 ]; then
         echo default
-    elif [ "$min" -ge 8 ] && [ "$version" -ge 1208 ]; then
+    elif [ "$min" -ge 8 ] && [ "$version" -ge 1209 ]; then
         echo cu12
     else
         echo "No compatible locked CUDA toolkit for compute capability $caps and driver CUDA $driver_major.$driver_minor" >&2

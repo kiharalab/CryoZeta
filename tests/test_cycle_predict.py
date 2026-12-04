@@ -26,11 +26,25 @@ def test_stage_args_forward_precision_opt_ins(tmp_path):
     for enabled in ("false", "true"):
         args = build_arg_str(
             **kwargs,
-            use_tiled_opm_projection=enabled,
-            use_triton_triangle_pair_bias=enabled,
+            support_point_ratio=1.25,
+            use_triton_msa_weighted_averaging=enabled,
+            use_triton_pair_recycling=enabled,
         ).split()
-        for flag in ("use_tiled_opm_projection", "use_triton_triangle_pair_bias"):
+        assert args[args.index("--support_point_ratio") + 1] == "1.25"
+        for flag in ("use_triton_msa_weighted_averaging", "use_triton_pair_recycling"):
             assert args[args.index(f"--infer_setting.{flag}") + 1] == enabled
+        for removed in (
+            "triangle_attention_backend",
+            "use_fpf_trimul",
+            "use_biokernels_trimul",
+            "use_triton_trimul",
+            "use_triton_opm_projection",
+            "use_tiled_opm_projection",
+            "use_triton_point_residue",
+            "use_triton_pair_bias",
+            "use_triton_triangle_pair_bias",
+        ):
+            assert f"--infer_setting.{removed}" not in args
 
 
 def _write_base_json(tmp_path: Path, sequences: list[dict], name: str = "9b0l") -> Path:

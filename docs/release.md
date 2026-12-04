@@ -4,30 +4,38 @@
 
 1. Use `pyproject.toml` as the version source. Match the README badge and News, the Apptainer version label, and the filenames in the [Apptainer guide](apptainer.md). Regenerate `pixi.lock` with `pixi lock` if the package metadata or dependencies change. Checkpoint filenames have their own version.
 2. Open a release preparation PR and merge it into `main`. GitHub requires a PR for changes to `main`. From a clean `main` checkout, fetch the remote and verify that `HEAD` matches `origin/main`. Record that commit and use it on every build host.
-3. Run `pixi lock --check`. Use `default` on both x86-64 and ARM64 for CUDA 13.2 and `cu12` on x86-64 for CUDA 12.8. Include focused tests for any additional code that changed.
+3. Run `pixi lock --check`. Use `default` for CUDA 13.4 or `cu12` for CUDA 12.9 on either x86-64 or ARM64. Include focused tests for any additional code that changed.
 
 ```bash
 pixi install --locked -e ENV
-pixi run --locked -e ENV python -m pytest -q \
-    tests/test_pixi_env_selection.py tests/test_inference_kernel_options.py
+CRYOZETA_ASSETS_DIR=/path/to/release-assets pixi run --locked -e DEV_ENV python -m pytest -q
 ```
+
+Set `DEV_ENV` to `dev` for CUDA 13.4 or `dev-cu12` for CUDA 12.9. Run on a GPU host and verify that the kernel tests ran and the release checkpoints were present. Record skipped tests in the release verification results.
 
 ## Build and verify the images
 
-Build all three variants using the commands in the [Apptainer guide](apptainer.md). Build x86-64 images on an x86-64 host and the ARM64 image on an ARM64 host. Record the TEASER++ revision used by each image alongside the CryoZeta commit and Pixi environment.
+The images serve the CryoZeta Web UI bundle under `src/cryozeta/runner/ui/dist/`.
+When the UI changes, update that bundle from a production build before opening
+the release PR. Check that the bundle contains `index.html` and its assets.
+
+Build the release variants from a fresh checkout or a `git archive HEAD` of the verified revision using the commands in the [Apptainer guide](apptainer.md). Build each image on its target architecture. Record the TEASER++ revision used by each image alongside the CryoZeta commit and Pixi environment.
 
 For each image, inspect the version and environment labels with `apptainer inspect --labels`. On a compatible GPU, use the release assets and run both launchers with fresh output directories. For example, from a writable directory with an absolute `image` and `assets` path set:
 
 ```bash
 apptainer run --nv --bind "$assets:/assets:ro" "$image" standard \
-    --output-dir "$PWD/smoke/standard"
+    --output-dir "$PWD/smoke/standard" --support-point-ratio 0.75
 apptainer run --nv --bind "$assets:/assets:ro" "$image" large \
-    --example 9nb5 --output-dir "$PWD/smoke/large"
+    --example 9nb5 --output-dir "$PWD/smoke/large" --support-point-ratio 0.75
 ```
 
 Confirm the standard run produced nonempty prediction CIFs and fitted scores, and the staged run produced a nonempty merged CIF. Check the logs for application failures.
 
-Run `apptainer run "$image" prepare-ui --port 8501` and open `http://127.0.0.1:8501` using the [GUI instructions](apptainer.md#prepare-input-in-a-browser). Import and download an example JSON. In the Launch dialog, skip all three stages and confirm the test job starts and its log reaches the browser.
+Run `apptainer run --nv --bind "$assets:/assets:ro" "$image" webui --port 8501` and open `http://127.0.0.1:8501` using the [GUI instructions](apptainer.md#cryozeta-web-ui). Import and download an example JSON. Launch the bundled example and confirm **Jobs** shows detection, trunk block
+counts, diffusion steps, fitting, export, and the live log. Once the job
+finishes, restart the preparation server and verify the completed job and
+its log are still accessible.
 
 Put the verified images in a dedicated artifact directory and create and verify their checksums there:
 

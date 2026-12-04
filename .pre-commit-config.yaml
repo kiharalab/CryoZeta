@@ -1,6 +1,3 @@
-# Preserve the imported FlashPairformer source and license text.
-exclude: ^src/cryozeta/third_party/fpf/
-
 default_language_version:
   python: python3.12
 
@@ -11,6 +8,8 @@ repos:
     hooks:
       - id: trailing-whitespace # Remove trailing whitespace from lines
       - id: end-of-file-fixer # Ensure files end with a newline
+        # Keep generated JavaScript byte-for-byte identical to the production build.
+        exclude: ^src/cryozeta/runner/ui/dist/assets/.*\.js$
       - id: check-docstring-first # Ensure modules start with a docstring
       - id: check-yaml # Validate YAML syntax
       - id: check-json # Validate JSON syntax
@@ -18,6 +17,8 @@ repos:
       - id: check-toml # Validate TOML syntax
       - id: check-case-conflict # Detect case-sensitive filename conflicts
       - id: check-added-large-files # Prevent large files in commits
+        # The bundled Mol* viewer exceeds the default size limit.
+        exclude: ^src/cryozeta/runner/ui/dist/assets/molstar-[\w-]+\.js$
       - id: mixed-line-ending # Normalize line endings to LF
 
   # 2. Markdown formatting
@@ -34,7 +35,7 @@ repos:
     hooks:
       - id: shellcheck
         files: "\\.sh$" # Only run on .sh files
-        exclude: "(initialize_script\\.sh|inference_demo\\.sh)" # Exclude setup scripts
+        exclude: "initialize_script\\.sh"
 
   # 5. Ruff: linting and formatting
   - repo: https://github.com/astral-sh/ruff-pre-commit

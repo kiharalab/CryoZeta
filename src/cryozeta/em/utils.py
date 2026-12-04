@@ -19,6 +19,8 @@ from loguru import logger
 from numba import njit
 from tqdm import tqdm  # type: ignore
 
+from cryozeta.utils.progress import ProgressTracker
+
 
 def write_coords_to_pdb(coords, output_path=None, atom_type="CA"):
     """
@@ -275,6 +277,7 @@ def sliding_window_inference(
     overlap_ratio=0.5,
     gaussian=False,
     sigma_scale=0.125,
+    progress_tracker: ProgressTracker | None = None,
 ):
 
     model.eval()
@@ -339,8 +342,26 @@ def sliding_window_inference(
         f"Number of non-empty ROIs / All possible ROIs: {len(coords)} / {num_voxels}"
     )
 
+    total_rois = len(coords)
+    tracker = (
+        progress_tracker
+        if progress_tracker is not None
+        else ProgressTracker(
+            "detection",
+            total=total_rois,
+            unit="ROIs",
+            label="Detecting atoms",
+        )
+    )
+    tracker.total = total_rois
+    tracker.start(completed=0)
+
     # Process coordinates in batches with tqdm progress bar
-    for i in tqdm(range(0, len(coords), batch_size), desc="Processing inference"):
+    for i in tqdm(
+        range(0, total_rois, batch_size),
+        desc="Processing inference",
+        disable=tracker.enabled,
+    ):
         batch_coords = coords[i : i + batch_size]
         batch = [
             input_map[:, :, z_start:z_end, y_start:y_end, x_start:x_end]
@@ -387,6 +408,7 @@ def sliding_window_inference(
                 count_map[:, :, z_start:z_end, y_start:y_end, x_start:x_end] += 1
 
         del model_output
+        tracker.update(min(i + len(batch_coords), total_rois))
 
     # Normalize each output map by its count map
     count_map.masked_fill_(count_map == 0, 1)

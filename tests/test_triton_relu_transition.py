@@ -5,9 +5,11 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+import torch.nn.functional as F
 
-from cryozeta.kernels import triton_transition as kernels
+from cryozeta.kernels import transition_triton as kernels
 from cryozeta.model.modules.em_module import PointResidueTransition
+from cryozeta.utils.paths import resolve_asset_path
 
 
 def run_experimental_kernel(layer, x, mask, budget):
@@ -103,6 +105,24 @@ def test_point_residue_transition_workspace_and_partial_failure(
     assert torch.all(x.view(-1, 193)[32:] == 0)
 
 
+def _bf16_residual_reference(layer, x, mask):
+    """Evaluate each BF16 linear in FP64, then round at the eager boundaries."""
+
+    def linear(inputs, projection):
+        return F.linear(
+            inputs.to(torch.bfloat16).double(),
+            projection.weight.to(torch.bfloat16).double(),
+            projection.bias.to(torch.bfloat16).double(),
+        ).to(torch.bfloat16)
+
+    with torch.autocast("cuda", enabled=False):
+        hidden = linear(layer.layer_norm(x), layer.linear_1).relu()
+        update = linear(hidden, layer.linear_2)
+        if mask is not None:
+            update = update * mask.unsqueeze(-1)
+        return x.clone().add_(update)
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires CUDA")
 @pytest.mark.parametrize(
     ("x_dtype", "autocast", "mask_dtype", "width"),
@@ -114,13 +134,24 @@ def test_point_residue_transition_workspace_and_partial_failure(
     ],
 )
 @torch.inference_mode()
-def test_point_residue_transition_fused_residual(x_dtype, autocast, mask_dtype, width):
+def test_point_residue_transition_fused_residual(
+    monkeypatch, x_dtype, autocast, mask_dtype, width
+):
+    """Check tiny GEMMs against eager and the stage-rounded BF16 reference.
+
+    The cuBLAS BF16 epilogue can round differently at tiny M when the eager
+    path chunks the input. This affects both aligned and ragged widths on
+    SM120. Check the tight pointwise tolerance against FP64 accumulation with
+    the original BF16 stage boundaries, and separately bound drift from eager.
+    The production-scale test still compares directly against eager PyTorch.
+    """
     if kernels.triton is None or torch.cuda.get_device_capability()[0] < 8:
         pytest.skip("Requires Triton and CUDA SM80 or newer")
     torch.manual_seed(21)
     layer = PointResidueTransition(width, 2).cuda().eval()
     layer.layer_norm.weight.uniform_(0.9, 1.1)
     layer.layer_norm.bias.normal_(std=0.1)
+    layer.linear_1.weight.normal_(std=(2 / width) ** 0.5)
     for linear in (layer.linear_1, layer.linear_2):
         linear.bias.normal_(std=0.1)
     layer.linear_2.weight.normal_(std=(2 * width) ** -0.5)
@@ -133,19 +164,122 @@ def test_point_residue_transition_fused_residual(x_dtype, autocast, mask_dtype, 
 
     is_bf16 = x_dtype == torch.bfloat16 or autocast
     budget = 33 * 2 * width * (2 if is_bf16 else 4)
+    orig_add = kernels.try_add_relu_transition_residual_
+    orig_fwd = kernels.try_relu_transition
+
     with torch.autocast("cuda", dtype=torch.bfloat16, enabled=autocast):
+        # Unmodified production PyTorch reference (decline Triton hooks).
+        monkeypatch.setattr(kernels, "try_relu_transition", lambda *a, **kw: None)
+        monkeypatch.setattr(
+            kernels, "try_add_relu_transition_residual_", lambda *a, **kw: False
+        )
         expected = x.clone()
         expected.add_(layer(x, mask, chunk_size=2))
-        assert run_experimental_kernel(layer, x, mask, budget)
-    actual = x
+
+        monkeypatch.setattr(kernels, "try_relu_transition", orig_fwd)
+        monkeypatch.setattr(kernels, "try_add_relu_transition_residual_", orig_add)
+        actual = x.clone()
+        assert run_experimental_kernel(layer, actual, mask, budget)
+
+        # Also verify automatic default dispatch through add_residual.
+        default_out = x.clone()
+        assert (
+            layer.add_residual(default_out, mask, chunk_size=2, inplace_safe=True)
+            is default_out
+        )
+
     assert actual.dtype == x_dtype
+    assert torch.isfinite(actual).all()
+    torch.testing.assert_close(default_out, actual, rtol=0, atol=0)
     if mask is not None:
         torch.testing.assert_close(
             actual[mask == 0], expected[mask == 0], rtol=0, atol=0
         )
-    torch.testing.assert_close(
-        actual,
-        expected,
-        rtol=0.012 if is_bf16 else 2e-5,
-        atol=0.008 if is_bf16 else 2e-5,
-    )
+
+    if is_bf16:
+        delta = (actual.float() - expected.float()).abs()
+        rel_out = (delta.norm() / expected.float().norm()).item()
+        assert rel_out < 5e-3, f"rel_out={rel_out:.3e}"
+        assert delta.max().item() <= 0.03125
+        reference = _bf16_residual_reference(layer, x, mask)
+        torch.testing.assert_close(actual, reference, rtol=0.012, atol=0.008)
+        rel_error = (
+            (actual.float() - reference.float()).norm() / reference.float().norm()
+        ).item()
+        assert rel_error < 2e-4, f"rel_error={rel_error:.3e}"
+    else:
+        torch.testing.assert_close(actual, expected, rtol=2e-5, atol=2e-5)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires CUDA")
+@torch.inference_mode()
+def test_point_residue_transition_production_scale_release_gate(monkeypatch):
+    """Release gate: automatic default Triton dispatch vs unmodified production PyTorch at production M."""
+    if kernels.triton is None or torch.cuda.get_device_capability()[0] < 8:
+        pytest.skip("Requires Triton and CUDA SM80 or newer")
+    torch.manual_seed(21)
+    width = 256
+    layer = PointResidueTransition(width, 4).cuda().eval()
+
+    # Load real checkpoint weights when present on this host, else seeded realistic weights.
+    ckpt_path = resolve_asset_path("cryozeta-v0.0.1.safetensors")
+    if ckpt_path.is_file():
+        from safetensors.torch import load_file
+
+        prefix = "empairformer_stack.blocks.0.point_resi_transition."
+        sd = {
+            k[len(prefix) :]: v
+            for k, v in load_file(str(ckpt_path)).items()
+            if k.startswith(prefix)
+        }
+        layer.load_state_dict(sd, strict=True)
+    else:
+        layer.layer_norm.weight.uniform_(0.9, 1.1)
+        layer.layer_norm.bias.normal_(std=0.1)
+        layer.linear_1.weight.normal_(std=(2 / width) ** 0.5)
+        for linear in (layer.linear_1, layer.linear_2):
+            linear.bias.normal_(std=0.1)
+        layer.linear_2.weight.normal_(std=(4 * width) ** -0.5)
+
+    rows = 65536
+    x = torch.randn(1, rows, width, device="cuda", dtype=torch.bfloat16)
+    mask = torch.rand(1, rows, device="cuda")
+    mask[mask < 0.3] = 0
+    mask = mask.to(torch.bfloat16)
+
+    launches = []
+    orig_fwd = kernels.try_relu_transition
+    orig_add = kernels.try_add_relu_transition_residual_
+
+    def spy_fwd(*args, **kwargs):
+        launches.append("fwd")
+        return orig_fwd(*args, **kwargs)
+
+    def spy_add(*args, **kwargs):
+        launches.append("add")
+        return orig_add(*args, **kwargs)
+
+    with torch.autocast("cuda", dtype=torch.bfloat16):
+        monkeypatch.setattr(kernels, "try_relu_transition", lambda *a, **kw: None)
+        monkeypatch.setattr(
+            kernels, "try_add_relu_transition_residual_", lambda *a, **kw: False
+        )
+        upd_pt = layer(x, mask)
+        res_pt = x + upd_pt
+
+        # Automatic default dispatch (zero flags).
+        monkeypatch.setattr(kernels, "try_relu_transition", spy_fwd)
+        monkeypatch.setattr(kernels, "try_add_relu_transition_residual_", spy_add)
+        upd_tri = layer(x, mask)
+        res_tri = x.clone()
+        assert layer.add_residual(res_tri, mask, inplace_safe=True) is res_tri
+
+    assert launches == ["fwd", "add"]
+    # Masked residual positions must remain bitwise unchanged.
+    torch.testing.assert_close(res_tri[mask == 0], x[mask == 0], rtol=0, atol=0)
+
+    # Strict same-input BF16 relative L2 release gate on raw update and residual.
+    rel_upd = ((upd_tri.float() - upd_pt.float()).norm() / upd_pt.float().norm()).item()
+    rel_res = ((res_tri.float() - res_pt.float()).norm() / res_pt.float().norm()).item()
+    assert rel_upd < 2e-4, f"rel_upd={rel_upd:.3e}"
+    assert rel_res < 2e-4, f"rel_res={rel_res:.3e}"

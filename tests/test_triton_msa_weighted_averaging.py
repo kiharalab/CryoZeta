@@ -11,7 +11,7 @@ from cryozeta.model.modules.empairformer import MSABlock
 def test_msa_block_runs_triton_weighted_averaging(monkeypatch, autocast):
     if torch.cuda.get_device_capability()[0] < 8:
         pytest.skip("requires CUDA BF16 tensor cores")
-    from cryozeta.kernels import triton_msa_weighted_averaging as kernels
+    from cryozeta.kernels import msa_weighted_averaging_triton as kernels
 
     torch.manual_seed(33)
     block = MSABlock().cuda().eval()

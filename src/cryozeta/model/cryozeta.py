@@ -25,24 +25,33 @@ from loguru import logger
 from torch.profiler import record_function
 from tqdm import tqdm
 
+from cryozeta.em.fitting import (
+    FitModelPoints,
+    FitModelPointsTeaser,
+    FitModelVESPER,
+    PointResidueMatching,
+    SetPntResAffinity,
+)
 from cryozeta.em.strucblur import MapScorer
 from cryozeta.model import sample_confidence
-from cryozeta.model.generator import (
+from cryozeta.model.diffusion_sampler import (
     InferenceNoiseScheduler,
     sample_diffusion,
 )
-from cryozeta.model.utils import simple_merge_dict_list
-from cryozeta.openfold_local.model.outer_product_mean import OuterProductMean
-from cryozeta.openfold_local.model.primitives import LayerNorm
-from cryozeta.openfold_local.model.triangular_attention import TriangleAttention
-from cryozeta.openfold_local.model.triangular_multiplicative_update import (
-    TriangleMultiplicativeUpdate,
+from cryozeta.model.utils import (
+    autocasting_disable_decorator,
+    simple_merge_dict_list,
 )
-from cryozeta.utils.torch_utils import autocasting_disable_decorator
+from cryozeta.openfold_local.model.primitives import LayerNorm
+from cryozeta.utils.progress import (
+    ProgressTracker,
+    emit_progress,
+    progress_context,
+    progress_enabled,
+)
 
 from .modules.confidence import ConfidenceHead
 from .modules.diffusion import DiffusionModule
-from .modules.em_module import InterMultiplicativeUpdate
 from .modules.embedders import InputFeatureEmbedder, RelativePositionEncoding
 from .modules.empairformer import (
     EMPairformerStack,
@@ -50,16 +59,8 @@ from .modules.empairformer import (
     MSAPairWeightedAveraging,
     TemplateEmbedder,
 )
-from .modules.fitting import (
-    FitModelPoints,
-    FitModelPointsTeaser,
-    FitModelVESPER,
-    PointResidueMatching,
-    SetPntResAffinity,
-)
 from .modules.head import DistogramHead, PointNoiseHead, PointResidueClassHead
 from .modules.primitives import LinearNoBias, Transition
-from .modules.transformer import AttentionPairBias
 
 
 def _count_protein_chain_breaks(ca_coordinate, sequences):
@@ -125,64 +126,15 @@ class CryoZeta(nn.Module):
                 configs.infer_setting, "use_triton_confidence_transition", False
             ),
         )
-        triangle_backend = getattr(
-            configs.infer_setting, "triangle_attention_backend", "triton"
-        )
-        if triangle_backend not in {"default", "triton", "fpf_k2b"}:
-            raise ValueError(f"Unknown triangle attention backend: {triangle_backend}")
-        use_fpf_trimul = getattr(configs.infer_setting, "use_fpf_trimul", False)
-        use_triton_trimul = getattr(configs.infer_setting, "use_triton_trimul", False)
-        use_biokernels_trimul = getattr(
-            configs.infer_setting, "use_biokernels_trimul", True
-        )
         chunk_budget_mib = getattr(
             configs.infer_setting, "transition_chunk_budget_mib", 0
         )
         if chunk_budget_mib < 0:
             raise ValueError("transition_chunk_budget_mib must be non-negative")
-        if (
-            triangle_backend != "default"
-            or use_fpf_trimul
-            or use_triton_trimul
-            or use_biokernels_trimul
-            or chunk_budget_mib
-        ):
+        if chunk_budget_mib:
             for module in self.modules():
-                if isinstance(module, TriangleAttention):
-                    module.mha.inference_triangle_backend = triangle_backend
-                elif isinstance(module, TriangleMultiplicativeUpdate):
-                    module.use_fpf_trimul = use_fpf_trimul
-                    module.use_triton_trimul = use_triton_trimul
-                    module.use_biokernels_trimul = use_biokernels_trimul
-                elif isinstance(module, Transition) and chunk_budget_mib:
+                if isinstance(module, Transition):
                     module.inference_chunk_budget_bytes = chunk_budget_mib * 1024**2
-
-        use_triton_opm = getattr(
-            configs.infer_setting, "use_triton_opm_projection", False
-        )
-        use_tiled_opm = getattr(
-            configs.infer_setting, "use_tiled_opm_projection", False
-        )
-        if use_triton_opm or use_tiled_opm:
-            for module in self.modules():
-                if isinstance(module, OuterProductMean):
-                    module.use_triton_projection = use_triton_opm
-                    module.use_tiled_projection = use_tiled_opm
-
-        if getattr(configs.infer_setting, "use_triton_pair_bias", False):
-            for module in self.modules():
-                if isinstance(module, AttentionPairBias):
-                    module.use_triton_pair_bias = True
-
-        if getattr(configs.infer_setting, "use_triton_triangle_pair_bias", False):
-            for module in self.modules():
-                if isinstance(module, TriangleAttention):
-                    module.use_triton_pair_bias = True
-
-        if getattr(configs.infer_setting, "use_triton_point_residue", False):
-            for module in self.empairformer_stack.modules():
-                if isinstance(module, InterMultiplicativeUpdate):
-                    module.use_triton_output = True
 
         if getattr(configs.infer_setting, "use_triton_msa_weighted_averaging", False):
             for module in self.msa_module.modules():
@@ -299,6 +251,29 @@ class CryoZeta(nn.Module):
         Returns:
             Tuple[torch.Tensor, ...]: s_inputs, s, z
         """
+        emit_trunk = (
+            progress_enabled()
+            and not self.training
+            and not torch.is_grad_enabled()
+            and not torch.compiler.is_compiling()
+        )
+        trunk_tracker: ProgressTracker | None = None
+        n_blocks = 1
+        if emit_trunk:
+            stack_n_blocks = getattr(self.empairformer_stack, "n_blocks", None)
+            if stack_n_blocks is None:
+                stack_blocks = getattr(self.empairformer_stack, "blocks", None)
+                stack_n_blocks = len(stack_blocks) if stack_blocks is not None else 1
+            n_blocks = max(1, int(stack_n_blocks))
+            trunk_tracker = ProgressTracker(
+                "trunk",
+                total=N_cycle * n_blocks,
+                unit="blocks",
+                label="Embedding trunk inputs",
+                enabled=True,
+            )
+            trunk_tracker.start(completed=0)
+
         # Line 1-5
         with record_function("input_embedding"):
             s_inputs, pz_inputs, p_inputs = self.input_embedder(
@@ -346,8 +321,8 @@ class CryoZeta(nn.Module):
                 or self.linear_no_bias_z_cycle.weight.dtype == torch.bfloat16
             )
         ):
-            from cryozeta.kernels.triton_pair_projection import supports_bf16_fusion
-            from cryozeta.kernels.triton_pair_recycling import recycle_pair
+            from cryozeta.kernels.pair_projection_triton import supports_bf16_fusion
+            from cryozeta.kernels.pair_recycling_triton import recycle_pair
 
             if supports_bf16_fusion(
                 z_init, self.layernorm_z_cycle, self.linear_no_bias_z_cycle
@@ -368,13 +343,21 @@ class CryoZeta(nn.Module):
             and not torch.compiler.is_compiling()
         )
         device = z_init.device
+        if trunk_tracker is not None:
+            trunk_tracker.reset_timer()
+            if N_cycle == 0:
+                trunk_tracker.finish(label="Trunk complete")
         for _cycle_no in tqdm(
             range(N_cycle),
             total=N_cycle,
             desc="EMPairformer cycles",
             leave=False,
             dynamic_ncols=True,
+            disable=emit_trunk,
         ):
+            cycle_num = _cycle_no + 1
+            if trunk_tracker is not None and _cycle_no == 0:
+                trunk_tracker.update(0, label=f"Trunk cycle 1/{N_cycle}")
             final_inplace_cycle = inplace_safe and _cycle_no + 1 == N_cycle
             with torch.no_grad(), record_function(f"recycling_cycle_{_cycle_no}"):
                 if recycle_z is not None and (
@@ -411,7 +394,6 @@ class CryoZeta(nn.Module):
                             z += self.template_embedder(
                                 input_feature_dict,
                                 z,
-                                use_memory_efficient_kernel=self.configs.use_memory_efficient_kernel,
                                 use_lma=self.configs.use_lma,
                                 inplace_safe=inplace_safe,
                                 chunk_size=chunk_size,
@@ -422,7 +404,6 @@ class CryoZeta(nn.Module):
                             z,
                             s_inputs,
                             pair_mask=None,
-                            use_memory_efficient_kernel=self.configs.use_memory_efficient_kernel,
                             use_lma=self.configs.use_lma,
                             inplace_safe=inplace_safe,
                             chunk_size=chunk_size,
@@ -433,7 +414,6 @@ class CryoZeta(nn.Module):
                             z = z + self.template_embedder(
                                 input_feature_dict,
                                 z,
-                                use_memory_efficient_kernel=self.configs.use_memory_efficient_kernel,
                                 use_lma=self.configs.use_lma,
                                 inplace_safe=inplace_safe,
                                 chunk_size=chunk_size,
@@ -444,7 +424,6 @@ class CryoZeta(nn.Module):
                             z,
                             s_inputs,
                             pair_mask=None,
-                            use_memory_efficient_kernel=self.configs.use_memory_efficient_kernel,
                             use_lma=self.configs.use_lma,
                             inplace_safe=inplace_safe,
                             chunk_size=chunk_size,
@@ -470,17 +449,46 @@ class CryoZeta(nn.Module):
                     p_init = self._pin_recycling_init(p_init)
 
                 with record_function("empairformer_stack"):
+                    cycle_block_emitted = False
+                    stack_kwargs: dict[str, Any] = {}
+                    if trunk_tracker is not None:
+
+                        def _on_block_done(
+                            block_idx: int,
+                            stack_blocks: int,
+                            *,
+                            _cycle_idx: int = _cycle_no,
+                            _cycle_num: int = cycle_num,
+                        ) -> None:
+                            nonlocal cycle_block_emitted
+                            cycle_block_emitted = True
+                            trunk_tracker.update(
+                                _cycle_idx * stack_blocks + block_idx,
+                                label=(
+                                    f"Trunk cycle {_cycle_num}/{N_cycle}, "
+                                    f"block {block_idx}/{stack_blocks}"
+                                ),
+                                total=N_cycle * stack_blocks,
+                            )
+
+                        stack_kwargs["on_block_done"] = _on_block_done
+
                     s, z, pz, p = self.empairformer_stack(
                         s,
                         z,
                         pz,
                         p,
                         pair_mask=input_feature_dict["pair_mask"],
-                        use_memory_efficient_kernel=self.configs.use_memory_efficient_kernel,
                         use_lma=self.configs.use_lma,
                         inplace_safe=inplace_safe,
                         chunk_size=chunk_size,
+                        **stack_kwargs,
                     )
+                    if trunk_tracker is not None and not cycle_block_emitted:
+                        trunk_tracker.update(
+                            cycle_num * n_blocks,
+                            label=f"Trunk cycle {cycle_num}/{N_cycle}",
+                        )
 
                 if self.configs.use_affinity:
                     with record_function("affinity_update"):
@@ -568,15 +576,19 @@ class CryoZeta(nn.Module):
         pred_dicts = []
         log_dicts = []
         time_trackers = []
-        for _ in range(N_model_seed):
-            pred_dict, log_dict, time_tracker = self._main_inference_loop(
-                input_feature_dict=dict(input_feature_dict)
-                if N_model_seed > 1
-                else input_feature_dict,
-                N_cycle=N_cycle,
-                inplace_safe=inplace_safe,
-                chunk_size=chunk_size,
+        for seed_idx in range(N_model_seed):
+            seed_prefix = (
+                f"Model seed {seed_idx + 1}/{N_model_seed}" if N_model_seed > 1 else ""
             )
+            with progress_context(seed_prefix):
+                pred_dict, log_dict, time_tracker = self._main_inference_loop(
+                    input_feature_dict=dict(input_feature_dict)
+                    if N_model_seed > 1
+                    else input_feature_dict,
+                    N_cycle=N_cycle,
+                    inplace_safe=inplace_safe,
+                    chunk_size=chunk_size,
+                )
             pred_dicts.append(pred_dict)
             log_dicts.append(log_dict)
             time_trackers.append(time_tracker)
@@ -714,6 +726,30 @@ class CryoZeta(nn.Module):
         # [..., N_sample, N_atom, 3]
         N_sample = self.configs.sample_diffusion["N_sample"]
         N_step = self.configs.sample_diffusion["N_step"]
+        emit_stages = (
+            progress_enabled()
+            and not self.training
+            and not torch.is_grad_enabled()
+            and not torch.compiler.is_compiling()
+        )
+        if emit_stages:
+            diffusion_chunk_size = (
+                self.configs.infer_setting.sample_diffusion_chunk_size
+            )
+            if diffusion_chunk_size is None:
+                no_chunks = 1
+            else:
+                no_chunks = N_sample // diffusion_chunk_size + (
+                    N_sample % diffusion_chunk_size != 0
+                )
+            emit_progress(
+                "diffusion",
+                "Preparing diffusion conditioning",
+                0,
+                no_chunks * N_step,
+                "steps",
+                eta_seconds=None,
+            )
 
         noise_schedule = self.inference_noise_scheduler(
             N_step=N_step, device=s_inputs.device, dtype=s_inputs.dtype
@@ -784,6 +820,15 @@ class CryoZeta(nn.Module):
             ca_coordinate, input_feature_dict["sequences"]
         )
 
+        fit_tracker = ProgressTracker(
+            "fitting",
+            total=4 if self.use_confidence_head else 3,
+            unit="methods",
+            label="Model fitting (SVD 0.8)",
+            enabled=emit_stages,
+        )
+        fit_tracker.start(completed=0)
+
         with record_function("model_fitting"):
             score_map = MapScorer(
                 input_feature_dict.get("map_path"),
@@ -806,6 +851,7 @@ class CryoZeta(nn.Module):
             )
             if coordinate_svd_08 is None:
                 logger.info("FitModelPoints (0.8 threshold) returned None")
+            fit_tracker.update(1, label="Model fitting (SVD 0.4)")
             coordinate_svd_04, recall_score_svd_04, ccc_mask_svd_04, ccc_box_svd_04 = (
                 FitModelPoints(
                     pred_dict["point_residue_logits"],
@@ -822,6 +868,7 @@ class CryoZeta(nn.Module):
             )
             if coordinate_svd_04 is None:
                 logger.info("FitModelPoints (0.4 threshold) returned None")
+            fit_tracker.update(2, label="Model fitting (TEASER++)")
             coordinate_teaser, recall_score_teaser, ccc_mask_teaser, ccc_box_teaser = (
                 FitModelPointsTeaser(
                     ca_coordinate,
@@ -860,6 +907,11 @@ class CryoZeta(nn.Module):
             for coords, recall, _, _ in fit_results.values()
         )
         if use_vesper:
+            fit_tracker.update(
+                3,
+                label="Model fitting (VESPER)",
+                total=(fit_tracker.total or 3) + 1,
+            )
             try:
                 coords, recall, ccc_mask, ccc_box = FitModelVESPER(
                     all_atom=pred_dict["coordinate"],
@@ -875,6 +927,7 @@ class CryoZeta(nn.Module):
                 fit_results["vesper"] = (coords, recall, ccc_mask, ccc_box)
             except Exception as e:
                 logger.error(f"Error in FitModelVESPER: {e}")
+        fit_done = 4 if use_vesper else 3
 
         candidates = []
         score_rows = []
@@ -936,6 +989,7 @@ class CryoZeta(nn.Module):
         del coordinate_superimposed
 
         if not self.use_confidence_head:
+            fit_tracker.finish(label="Model fitting complete")
             step_end = time.time()
             time_tracker["fitting"] = step_end - step_diffusion
             time_tracker["model_forward"] = step_end - step_st
@@ -952,6 +1006,7 @@ class CryoZeta(nn.Module):
 
         # Confidence logits
         step_fitting = time.time()
+        fit_tracker.update(fit_done, label="Running confidence head")
         logger.info(
             f"Model fitting done in {step_fitting - step_diffusion:.1f}s. Running confidence head..."
         )
@@ -968,7 +1023,6 @@ class CryoZeta(nn.Module):
                 z_trunk=z,
                 pair_mask=None,
                 x_pred_coords=pred_dict["coordinate"],
-                use_memory_efficient_kernel=self.configs.use_memory_efficient_kernel,
                 use_lma=self.configs.use_lma,
                 inplace_safe=inplace_safe,
                 chunk_size=chunk_size,
@@ -1017,6 +1071,7 @@ class CryoZeta(nn.Module):
         self.point_residue_head.to(trunk_device)
         self.point_noise_head.to(trunk_device)
 
+        fit_tracker.finish(label="Model fitting and confidence complete")
         return pred_dict, log_dict, time_tracker
 
     def forward(

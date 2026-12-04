@@ -37,6 +37,8 @@ Options:
                       Maximum total polymer residues per inference stage.
                       Chains are packed round-robin across entities so one
                       step models several chains together. Default: 2800
+  --support-point-ratio R
+                      Target EM support points per token in each stage (default: 0.9).
   --checkpoint PATH   CryoZeta checkpoint path.
   --detection-checkpoint PATH
                       CryoZeta detection checkpoint path.
@@ -73,6 +75,7 @@ cli_output_dir=""
 cli_checkpoint=""
 cli_detection_checkpoint=""
 cli_max_residues=""
+support_point_ratio=0.9
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -103,6 +106,9 @@ while [ $# -gt 0 ]; do
         --max-residues-per-stage)
             [ -z "${2:-}" ] && { echo "ERROR: $1 requires an argument" >&2; usage; exit 1; }
             cli_max_residues="$2"; shift 2 ;;
+        --support-point-ratio)
+            [ -z "${2:-}" ] && { echo "ERROR: $1 requires an argument" >&2; usage; exit 1; }
+            support_point_ratio="$2"; shift 2 ;;
         -h|--help)
             usage; exit 0 ;;
         *)
@@ -110,10 +116,10 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="${PIXI_PROJECT_ROOT:-${SCRIPT_DIR}}"
 . "$SCRIPT_DIR/scripts/detect_pixi_env.sh"
-gpu_ids="${cli_gpu:-1}"
+gpu_ids="${cli_gpu:-${CUDA_VISIBLE_DEVICES:-0}}"
 ASSETS_DIR="${CRYOZETA_ASSETS_DIR:-${PROJECT_ROOT}/assets}"
 
 # ── Resolve pixi environment ─────────────────────────────────────────────────
@@ -140,6 +146,7 @@ fi
 PIXI_RUN=(pixi run --manifest-path "${PROJECT_ROOT}" --no-install --frozen -e "${PIXI_ENV}")
 
 # Use the CUDA toolkit from the selected Pixi environment.
+# shellcheck disable=SC2016 # Expand CONDA_PREFIX inside the selected environment.
 PIXI_PREFIX="$("${PIXI_RUN[@]}" bash -c 'echo $CONDA_PREFIX')"
 export CUDA_HOME="${PIXI_PREFIX}"
 
@@ -239,9 +246,10 @@ cycle_input_json = Path(sys.argv[3])
 dump_dir = Path(sys.argv[4])
 selection = sys.argv[5]
 
+from cryozeta.utils.paths import resolve_entry_dir, validate_entry_names
+
 data = json.loads(input_json.read_text())
-if not isinstance(data, list) or len(data) == 0:
-    raise ValueError(f"Input JSON must be a non-empty list: {input_json}")
+names = validate_entry_names(data)
 
 if selection.isdigit():
     entry_index = int(selection)
@@ -250,24 +258,21 @@ if selection.isdigit():
             f"example index {entry_index} is out of range for {len(data)} entries"
         )
 else:
-    matches = [i for i, item in enumerate(data) if item.get("name") == selection]
-    if not matches:
-        names = ", ".join(item.get("name", "<missing>") for item in data)
+    if selection not in names:
         raise ValueError(
-            f"example '{selection}' not found in {input_json}. Available names: {names}"
+            f"example '{selection}' not found in {input_json}. Available names: {', '.join(names)}"
         )
-    entry_index = matches[0]
+    entry_index = names.index(selection)
 
 entry = dict(data[entry_index])
-name = entry.get("name")
-if not name:
-    raise ValueError("Selected entry must contain 'name'")
+name = names[entry_index]
+detection_dir = resolve_entry_dir(dump_dir, name, "CryoZeta-Detection")
 
 selected_input_json.parent.mkdir(parents=True, exist_ok=True)
 selected_input_json.write_text(json.dumps([entry], indent=2))
 
 entry["em_file"] = str(
-    (dump_dir / name / "CryoZeta-Detection" / f"{name}.pt").resolve()
+    detection_dir / f"{name}.pt"
 )
 cycle_input_json.parent.mkdir(parents=True, exist_ok=True)
 cycle_input_json.write_text(json.dumps([entry], indent=2))
@@ -291,6 +296,7 @@ CUDA_VISIBLE_DEVICES=${gpu_ids} "${PIXI_RUN[@]}" cryozeta-cycle-predict \
     --sample.N_step "${N_step}" \
     --model.N_cycle "${N_cycle}" \
     --max_residues_per_stage "${max_residues_per_stage}" \
+    --support_point_ratio "${support_point_ratio}" \
     --num_dl_workers 1 \
     ${registration_flag}
 

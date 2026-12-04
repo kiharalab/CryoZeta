@@ -1,6 +1,6 @@
 [project]
 name = "cryozeta"
-version = "0.2.0"
+version = "0.3.0"
 description = "CryoZeta is a de novo macromolecular structure modeling tool that integrates cryo-EM density information with a diffusion-model-based structure prediction pipeline."
 readme = "README.md"
 authors = [
@@ -13,7 +13,6 @@ classifiers = [
     "Operating System :: POSIX :: Linux"
 ]
 requires-python = ">=3.12,<3.13"
-dependencies = ["pytest>=9.0.2,<10"]
 
 [project.scripts]
 cryozeta-detection = "cryozeta.runner.inference_detection:app"
@@ -22,23 +21,19 @@ cryozeta-combine = "cryozeta.runner.combine:app"
 cryozeta-cycle-predict = "cryozeta.runner.cycle_predict:main"
 cryozeta-combine-stages = "cryozeta.runner.combine_stages:main"
 cryozeta-prepare = "cryozeta.runner.prepare_json:app"
+cryozeta-webui = "cryozeta.runner.prepare_json:webui_cli"
 
 [tool.setuptools.package-data]
-"cryozeta.runner" = ["ui/dist/index.html", "ui/dist/assets/*"]
-"cryozeta.third_party.fpf" = [
-    "LICENSE", "NOTICE", "*.md", "*.json", "third_party_licenses/*.txt",
-    "opt_core/kernels/*.PROTENIX_LICENSE", "opt_core/kernels/*/NOTICE",
-    "opt_core/kernels/*/*.json",
-]
+"cryozeta.runner" = ["ui/dist/index.html", "ui/dist/kihara-logo.ico", "ui/dist/assets/*"]
 
 [tool.pixi.workspace]
-channels = ["nvidia", "pytorch", "conda-forge"]
+channels = ["conda-forge"]
 platforms = [
-    { name = "linux-64-cu12", platform = "linux-64", cuda = "12.8", linux = "4.18", glibc = "2.31" },
-    { name = "linux-64-cu13", platform = "linux-64", cuda = "13.2", linux = "4.18", glibc = "2.31" },
-    { name = "linux-aarch64-cuda-13-0-glibc-2-35", platform = "linux-aarch64", cuda = "13.0", linux = "4.18", glibc = "2.35" },
+    { name = "linux-64-cu12", platform = "linux-64", cuda = { driver = "12.9", arch = "8.0" }, linux = "4.18", glibc = "2.31" },
+    { name = "linux-64-cu13", platform = "linux-64", cuda = { driver = "13.4", arch = "8.0" }, linux = "4.18", glibc = "2.31" },
+    { name = "linux-aarch64-cu12", platform = "linux-aarch64", cuda = { driver = "12.9", arch = "8.0" }, linux = "4.18", glibc = "2.35" },
+    { name = "linux-aarch64-cu13", platform = "linux-aarch64", cuda = { driver = "13.4", arch = "8.0" }, linux = "4.18", glibc = "2.35" },
 ]
-channel-priority = "disabled"
 license-file = "LICENSE"
 readme = "README.md"
 homepage = "https://em.kiharalab.org/algorithm/CryoZeta"
@@ -48,11 +43,11 @@ repository = "https://github.com/kiharalab/CryoZeta"
 scripts = ["env_setup.sh"]
 
 [tool.pixi.tasks]
+webui = "cryozeta-webui"
 download-assets = "python -c \"from huggingface_hub import snapshot_download; snapshot_download('KiharaLab/CryoZeta', repo_type='model', local_dir='assets', ignore_patterns=['apptainer/*'])\""
-clone-teaser = "test -d externals/TEASER-plusplus || (mkdir -p externals && git clone --depth 1 https://github.com/MIT-SPARK/TEASER-plusplus.git externals/TEASER-plusplus)"
+clone-teaser = "sh scripts/checkout_teaser.sh"
 build-teaser = { cmd = "test -f externals/TEASER-plusplus/build/libteaser.so || (cmake -S externals/TEASER-plusplus -B externals/TEASER-plusplus/build -DCMAKE_BUILD_TYPE=Release -DBUILD_PYTHON_BINDINGS=ON -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF && cmake --build externals/TEASER-plusplus/build -j$(nproc))", depends-on = ["clone-teaser"] }
 setup = { cmd = "echo '==> Setup complete!'", depends-on = ["download-assets", "build-teaser"] }
-build-prepare-ui = { cmd = "npm ci && npm run build", cwd = "src/cryozeta/runner/ui" }
 
 
 [tool.pixi.dependencies]
@@ -63,78 +58,53 @@ eigen = "3.4.*"
 pybind11 = ">=2.12"
 
 [tool.pixi.feature.cu12]
-platforms = ["linux-64-cu12"]
+platforms = ["linux-64-cu12", "linux-aarch64-cu12"]
 
 [tool.pixi.feature.cu12.dependencies]
-cuda-version = { version = "12.8.*", channel = "nvidia" }
-cuda = { version = "12.8.*", channel = "nvidia" }
-cuda-nvrtc = ">=12.8.93,<13"
+cuda-version = "12.9.*"
+cuda-nvcc = "12.9.*"
+pytorch-gpu = "2.15.*"
 gxx = ">=13,<13.3"
 gcc = ">=13,<13.3"
 
-# The upstream wheels provide the exact CUDA variants used by the locked environments.
-[tool.pixi.feature.cu12.pypi-dependencies]
-torch = { url = "https://download-r2.pytorch.org/whl/cu128/torch-2.11.0%2Bcu128-cp312-cp312-manylinux_2_28_x86_64.whl" }
-torchvision = { url = "https://download-r2.pytorch.org/whl/cu128/torchvision-0.26.0%2Bcu128-cp312-cp312-manylinux_2_28_x86_64.whl" }
-
 [tool.pixi.feature.cu13]
-platforms = ["linux-64-cu13", "linux-aarch64-cuda-13-0-glibc-2-35"]
+platforms = ["linux-64-cu13", "linux-aarch64-cu13"]
 
 [tool.pixi.feature.cu13.dependencies]
-cuda-version = { version = "13.2.*", channel = "nvidia" }
-cuda = { version = "13.2.*", channel = "nvidia" }
-cuda-nvrtc = "13.2.*"
-cuda-nvcc = { version = "13.2.*", channel = "nvidia" }
+cuda-version = "13.4.*"
+cuda-nvcc = "13.4.*"
+pytorch-gpu = "2.15.*"
 gxx = ">=15,<16"
 gcc = ">=15,<16"
-
-[tool.pixi.feature.cu13.target.linux-64.pypi-dependencies]
-torch = { url = "https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl" }
-torchvision = { url = "https://download-r2.pytorch.org/whl/cu132/torchvision-0.29.1%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl" }
-
-[tool.pixi.feature.cu13.target.linux-aarch64.pypi-dependencies]
-torch = { url = "https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_aarch64.whl" }
-torchvision = { url = "https://download-r2.pytorch.org/whl/cu132/torchvision-0.29.1%2Bcu132-cp312-cp312-manylinux_2_28_aarch64.whl" }
 
 [tool.pixi.pypi-dependencies]
 cryozeta = { path = ".", editable = true }
 biopython = ">=1.85"
 biotite = "==1.0.1"
 dm-tree = ">=0.1.9"
-einops = ">=0.8.1"
 gemmi = ">=0.7.5"
 huggingface-hub = ">=0.33.0"
-icecream = ">=2.1.4"
-ipdb = ">=0.13.13"
 jaxtyping = ">=0.3.2"
-jupyter = ">=1.1.1"
 loguru = ">=0.7.3"
-matplotlib = ">=3.10.3"
 ml-collections = ">=1.1.0"
-modelcif = ">=1.3"
 mrcfile = ">=1.5.4"
 numba = ">=0.61.2"
 pandas = ">=2.2.3"
 pdbeccdutils = ">=0.8.5"
-protobuf = ">=6.30.2"
-py3dmol = ">=2.4.2"
-ray = { version = ">=2.49.2", extras = ["default"] }
 rdkit = ">=2025.3.2"
 safetensors = ">=0.8.0"
-scikit-image = ">=0.25.2"
 scikit-learn = ">=1.6.1"
 scipy = ">=1.15.3"
-tos = ">=2.8.3"
 tqdm = ">=4.70.1"
 typer = ">=0.16.0"
-wandb = ">=0.19.11"
-shot-fpfh = { git = "https://github.com/aubin-tchoi/shot-fpfh" }
+shot-fpfh = { git = "https://github.com/aubin-tchoi/shot-fpfh", rev = "bde778b8927cde7635f469435109fe6c02912ff7" }
 open3d = ">=0.19.0"
 small-gicp = "<2.0"
-vesper = { git = "https://github.com/kiharalab/VESPER_CUDA.git", branch = "main" }
+vesper = { git = "https://github.com/kiharalab/VESPER_CUDA.git", rev = "60b5c3f773443783b7145fe373a5a49136c0a4ce" }
 
 [tool.pixi.feature.dev.pypi-dependencies]
 prek = ">=0.3.2"
+pytest = ">=9.0.2,<10"
 ruff = ">=0.12.0"
 
 [tool.pixi.environments]

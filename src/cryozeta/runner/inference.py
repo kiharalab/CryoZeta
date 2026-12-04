@@ -32,6 +32,7 @@ from cryozeta.configs.configs_base import configs as configs_base
 from cryozeta.configs.configs_data import data_configs
 from cryozeta.configs.configs_inference import inference_configs
 from cryozeta.data.infer_data_pipeline import get_inference_dataloader
+from cryozeta.data.support_points_io import write_support_points_cif
 from cryozeta.em import (
     MapObject,
     compute_keep_masks_for_predictions,
@@ -40,10 +41,15 @@ from cryozeta.em import (
 from cryozeta.em.mask import build_density_support_mask
 from cryozeta.model.cryozeta import CryoZeta
 from cryozeta.runner.dumper import DataDumper
+from cryozeta.utils.device import require_sm80, to_device
 from cryozeta.utils.distributed import DIST_WRAPPER
-from cryozeta.utils.paths import resolve_asset_path
+from cryozeta.utils.paths import (
+    resolve_asset_path,
+    resolve_entry_dir,
+    validate_entry_names,
+)
+from cryozeta.utils.progress import emit_progress, progress_context
 from cryozeta.utils.seed import seed_everything
-from cryozeta.utils.torch_utils import require_sm80, to_device
 
 
 class InferenceRunner:
@@ -111,6 +117,14 @@ class InferenceRunner:
         if not os.path.exists(checkpoint_path):
             raise Exception(f"Given checkpoint path not exist [{checkpoint_path}]")
         self.print(f"Loading from {checkpoint_path}")
+        emit_progress(
+            "trunk",
+            f"Loading {self.stage_name} checkpoint",
+            0,
+            None,
+            "blocks",
+            eta_seconds=None,
+        )
 
         assert checkpoint_path.endswith(".safetensors"), (
             "Checkpoint must be a safetensors file"
@@ -163,13 +177,32 @@ class InferenceRunner:
             logger.info(msg)
 
 
-def _has_interpolation_features(em_file_dir: str, sample_name: str) -> bool:
-    """Check whether the detection .pt file contains interpolation features."""
-    pt_path = opjoin(
-        em_file_dir, sample_name, "CryoZeta-Detection", f"{sample_name}.pt"
-    )
-    if not opexists(pt_path):
-        return False
+def _export_support_points_artifacts(
+    entry_stage_dir: str,
+    seed: int,
+    sample_name: str,
+    input_feature_dict: Mapping[str, Any],
+) -> None:
+    """Export actual selected and detected EM support points as safe mmCIF files."""
+    sp_dir = Path(entry_stage_dir) / f"seed_{seed}" / "support_points"
+    selected = input_feature_dict.get("em_support_points")
+    if selected is not None:
+        write_support_points_cif(
+            sp_dir / f"{sample_name}_selected_support_points.cif",
+            [(selected, "CA", "A")],
+            entry_id=f"{sample_name}_selected_support_points",
+        )
+    detected = input_feature_dict.get("all_support_points")
+    if detected is not None:
+        write_support_points_cif(
+            sp_dir / f"{sample_name}_detected_support_points.cif",
+            [(detected, "CA", "A")],
+            entry_id=f"{sample_name}_detected_support_points",
+        )
+
+
+def _has_interpolation_features(pt_path: Path) -> bool:
+    """Check whether an existing detection .pt contains interpolation features."""
     pt_data = torch.load(pt_path, weights_only=False)
     return (
         "interpolate_confidence" in pt_data
@@ -279,24 +312,34 @@ class MaskFilterHelper:
 
 
 def main(configs: Any) -> None:
-    # When use_interpolation is requested, pre-check which entries actually
-    # have interpolation features in their detection output.  Entries that
-    # lack interpolation features are collected into a skip-set so we can
-    # avoid featurisation errors and skip them gracefully.
+    with open(configs.input_json_path) as f:
+        input_entries = json.load(f)
+    names = validate_entry_names(input_entries)
+    stage = "CryoZeta-Interpolate" if configs.use_interpolation else "CryoZeta"
+    entry_dirs = {
+        name: resolve_entry_dir(configs.dump_dir, name, stage) for name in names
+    }
     skip_interp_names: set[str] = set()
     if configs.use_interpolation:
-        with open(configs.input_json_path) as f:
-            input_entries = json.load(f)
-        for entry in input_entries:
-            name = entry.get("name")
-            if name and not _has_interpolation_features(configs.em_file_dir, name):
+        for entry, name in zip(input_entries, names, strict=True):
+            pt_path = (
+                Path(entry["em_file"])
+                if entry.get("em_file")
+                else resolve_entry_dir(configs.em_file_dir, name, "CryoZeta-Detection")
+                / f"{name}.pt"
+            )
+            if pt_path.is_file() and not _has_interpolation_features(pt_path):
                 skip_interp_names.add(name)
                 logger.info(
                     f"[pre-check] {name}: no interpolation features in detection output, "
                     "will skip CryoZeta-Interpolate inference for this entry"
                 )
 
-    # Runner
+    if len(skip_interp_names) == len(names):
+        if getattr(configs, "allow_empty_interpolation", False):
+            return
+        raise RuntimeError("No entries have interpolation features")
+
     runner = InferenceRunner(configs)
 
     # Mask-filter helper (no-op unless use_mask_filter is enabled)
@@ -307,20 +350,31 @@ def main(configs: Any) -> None:
     dataloader = get_inference_dataloader(configs=configs, skip_names=skip_interp_names)
 
     num_data = len(dataloader.dataset)
+    failures = 0
     for seed in configs.seeds:
         seed_everything(seed=seed, deterministic=True)
         for batch in dataloader:
+            sample_name = None
             try:
                 data, atom_array, data_error_message = batch[0]
+                sample_name = data["sample_name"]
+                if data_error_message:
+                    raise RuntimeError(data_error_message)
 
-                sample_name = data.get("sample_name")
-
-                # Skip if featurization was skipped (no input features)
-                if "input_feature_dict" not in data:
+                if sample_name in skip_interp_names:
                     logger.info(
                         f"[Rank {DIST_WRAPPER.rank}] {sample_name}: skipping "
                         "CryoZeta-Interpolate (no interpolation features)"
                     )
+                    for stage in ("trunk", "diffusion", "fitting", "export"):
+                        emit_progress(
+                            stage,
+                            f"Skipped {runner.stage_name} ({sample_name}: no interpolation features)",
+                            1,
+                            1,
+                            "entries",
+                            eta_seconds=0.0,
+                        )
                     continue
 
                 data["input_feature_dict"]["atom_array"] = atom_array
@@ -328,28 +382,18 @@ def main(configs: Any) -> None:
                     "entity_poly_type"
                 ]
 
-                sample_name = data["sample_name"]
-
-                # Per-entry stage directory: {dump_dir}/{name}/{stage_name}
-                entry_stage_dir = opjoin(
-                    runner.dump_dir, sample_name, runner.stage_name
-                )
-                error_dir = opjoin(entry_stage_dir, "ERR")
-
-                if len(data_error_message) > 0:
-                    logger.info(data_error_message)
-                    os.makedirs(error_dir, exist_ok=True)
-                    with open(
-                        opjoin(error_dir, f"{sample_name}.txt"),
-                        "w",
-                    ) as f:
-                        f.write(data_error_message)
-                    continue
+                entry_stage_dir = str(entry_dirs[sample_name])
 
                 logger.info(
                     f"[Rank {DIST_WRAPPER.rank} ({data['sample_index'] + 1}/{num_data})] {sample_name}: "
                     f"N_asym {data['N_asym'].item()}, N_token {data['N_token'].item()}, "
                     f"N_atom {data['N_atom'].item()}, N_msa {data['N_msa'].item()}"
+                )
+
+                entry_prefix = (
+                    runner.stage_name
+                    if num_data <= 1 and len(configs.seeds) <= 1
+                    else f"{runner.stage_name} ({sample_name})"
                 )
 
                 # Skip if output already exists
@@ -359,61 +403,87 @@ def main(configs: Any) -> None:
                         f"[Rank {DIST_WRAPPER.rank}] {sample_name} seed_{seed} "
                         "already exists, skipping. Use --overwrite true to force."
                     )
+                    with progress_context(entry_prefix):
+                        for stage in ("trunk", "diffusion", "fitting", "export"):
+                            emit_progress(
+                                stage,
+                                f"Cached predictions reused ({sample_name})",
+                                1,
+                                1,
+                                "entries",
+                                eta_seconds=0.0,
+                            )
                     continue
 
                 # Pass per-entry stage dir to the model for saved_data output
                 data["input_feature_dict"]["dump_dir"] = entry_stage_dir
 
-                prediction = runner.predict(data)
+                with progress_context(entry_prefix):
+                    prediction = runner.predict(data)
 
-                atom_masks = None
-                if mask_filter_helper is not None:
-                    atom_masks = {}
-                    for key, coordinates in prediction.items():
-                        if coordinates is None or not (
-                            key == "coordinate" or key.startswith("coordinate_")
-                        ):
-                            continue
-                        masks = mask_filter_helper.compute_atom_masks(
-                            sample_name=sample_name,
-                            pred_coordinates=coordinates,
-                            atom_array=atom_array,
+                    atom_masks = None
+                    if mask_filter_helper is not None:
+                        emit_progress(
+                            "export",
+                            f"Applying density-support mask ({sample_name})",
+                            0,
+                            None,
+                            "structures",
+                            eta_seconds=None,
                         )
-                        if masks is not None:
-                            atom_masks[key] = masks
+                        atom_masks = {}
+                        for key, coordinates in prediction.items():
+                            if coordinates is None or not (
+                                key == "coordinate" or key.startswith("coordinate_")
+                            ):
+                                continue
+                            masks = mask_filter_helper.compute_atom_masks(
+                                sample_name=sample_name,
+                                pred_coordinates=coordinates,
+                                atom_array=atom_array,
+                            )
+                            if masks is not None:
+                                atom_masks[key] = masks
 
-                runner.dumper.dump(
-                    pdb_id=sample_name,
-                    seed=seed,
-                    pred_dict=prediction,
-                    atom_array=atom_array,
-                    entity_poly_type=data["entity_poly_type"],
-                    atom_masks=atom_masks,
-                )
+                    runner.dumper.dump(
+                        pdb_id=sample_name,
+                        seed=seed,
+                        pred_dict=prediction,
+                        atom_array=atom_array,
+                        entity_poly_type=data["entity_poly_type"],
+                        atom_masks=atom_masks,
+                    )
+                    if getattr(configs, "export_support_points", False):
+                        _export_support_points_artifacts(
+                            entry_stage_dir=entry_stage_dir,
+                            seed=seed,
+                            sample_name=sample_name,
+                            input_feature_dict=data["input_feature_dict"],
+                        )
 
                 logger.info(
                     f"[Rank {DIST_WRAPPER.rank}] {data['sample_name']} succeeded.\nResults saved to {entry_stage_dir}"
                 )
 
-            except Exception as e:
-                error_message = f"[Rank {DIST_WRAPPER.rank}]{data['sample_name']} {e}:\n{traceback.format_exc()}"
-                logger.info(error_message)
-                # Save error info
-                sample_name = data["sample_name"]
-                error_dir = opjoin(
-                    runner.dump_dir, sample_name, runner.stage_name, "ERR"
-                )
-                os.makedirs(error_dir, exist_ok=True)
-                if opexists(error_path := opjoin(error_dir, f"{sample_name}.txt")):
-                    os.remove(error_path)
-                with open(error_path, "w") as f:
-                    f.write(error_message)
-                if hasattr(torch.cuda, "empty_cache"):
-                    torch.cuda.empty_cache()
+            except Exception as exc:
+                failures += 1
+                error_message = f"[Rank {DIST_WRAPPER.rank}] {sample_name}: {exc}\n{traceback.format_exc()}"
+                logger.error(error_message)
+                if sample_name in entry_dirs:
+                    error_dir = resolve_entry_dir(
+                        configs.dump_dir, sample_name, stage, "ERR"
+                    )
+                    error_dir.mkdir(parents=True, exist_ok=True)
+                    error_path = error_dir / f"{sample_name}.txt"
+                    error_path.unlink(missing_ok=True)
+                    error_path.write_text(error_message, encoding="utf-8")
+                torch.cuda.empty_cache()
+    if failures:
+        raise RuntimeError(f"Inference failed for {failures} entry/seed runs")
 
 
-def cli():
-    """Entry point for the cryozeta-inference console script."""
+def parse_inference_configs():
+    """Parse command-line settings shared by inference and profiling."""
     configs = {**configs_base, **{"data": data_configs}, **inference_configs}
     configs = parse_configs(
         configs=configs,
@@ -425,7 +495,12 @@ def cli():
         configs.model.input_embedder.p_dim = 114
     else:
         configs.model.input_embedder.p_dim = 99
-    main(configs)
+    return configs
+
+
+def cli():
+    """Entry point for the cryozeta-inference console script."""
+    main(parse_inference_configs())
 
 
 if __name__ == "__main__":

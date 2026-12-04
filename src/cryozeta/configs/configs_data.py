@@ -13,7 +13,6 @@
 # under GPLv3.
 
 # pylint: disable=C0114,C0301
-import os
 
 from cryozeta.utils.paths import resolve_asset_path
 
@@ -26,13 +25,11 @@ data_configs = {
         "prot": {
             "pairing_db": "uniref100",
             "non_pairing_db": "mmseqs_other",
-            "pdb_mmseqs_dir": "/scratch/gilbreth/ykagaya/CryoZeta/project_assets/CryoZeta/msa/prot",
             "seq_to_pdb_idx_path": "",
             "indexing_method": "sequence",
         },
         "rna": {
             "seq_to_pdb_idx_path": "",
-            "rna_msa_dir": "/scratch/gilbreth/ykagaya/CryoZeta/project_assets/CryoZeta/msa/rna",
             "indexing_method": "sequence",
         },
         "strategy": "random",

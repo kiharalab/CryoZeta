@@ -15,9 +15,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 HOSTS = {
     "gb10": ("aarch64", "12.1", "13.0"),
-    "gh200": ("aarch64", "9.0", "13.0"),
-    "a6000": ("x86_64", "8.6", "13.2"),
-    "rtx5090": ("x86_64", "12.0", "13.0"),
+    "gh200": ("aarch64", "9.0", "13.4"),
+    "a6000": ("x86_64", "8.6", "13.4"),
+    "rtx5090": ("x86_64", "12.0", "13.3"),
+    "a100-cu129": ("x86_64", "8.0", "12.9"),
+    "gtx1080": ("x86_64", "6.1", "13.4"),
     "gh200-old-driver": ("aarch64", "9.0", "12.8"),
     "arm64-no-driver": ("aarch64", "12.1", "N/A"),
     "x86-no-driver": ("x86_64", "8.6", "N/A"),
@@ -37,7 +39,7 @@ def _run(tmp_path: Path, host: str, command: list[str], env: dict | None = None)
     _stub(bin_dir / "uname", f"echo {arch}\n")
     _stub(
         bin_dir / "nvidia-smi",
-        'for a; do [ "$prev" = -i ] && [ "$a" != 0 ] && [ "$a" != 1 ] && { echo "No devices were found"; exit 6; }; '
+        'for a; do [ "$prev" = -i ] && [ "$a" != 0 ] && { echo "No devices were found"; exit 6; }; '
         "prev=$a; done\n"
         f'case "$*" in *compute_cap*) echo {cap} ;; *--query-gpu*) echo GPU ;; '
         f'*) echo "| Driver Version: 580.95  CUDA Version: {driver} |" ;; esac\n',
@@ -73,7 +75,12 @@ DEMOS = ["inference_demo.sh", "large_inference_demo.sh"]
 @pytest.mark.parametrize(
     ("host", "request_", "expected"),
     [
-        ("gb10", None, "default"),
+        ("gb10", None, "cu12"),
+        ("gh200", None, "default"),
+        ("a100-cu129", None, "cu12"),
+        ("gb10", "12", "cu12"),
+        ("gb10", "cu12", "cu12"),
+        ("gb10", "dev-cu12", "dev-cu12"),
         ("gb10", "13", "default"),
         ("gb10", "default", "default"),
         ("gb10", "cu13", "default"),
@@ -98,6 +105,11 @@ def test_demo_env(tmp_path, demo, host, request_, expected):
     assert chosen == expected, result.stderr
 
 
+def test_large_demo_defaults_to_first_visible_gpu(tmp_path):
+    chosen, result = _run(tmp_path, "a6000", ["bash", "large_inference_demo.sh"])
+    assert chosen == "default", result.stderr
+
+
 @pytest.mark.parametrize("demo", DEMOS)
 @pytest.mark.parametrize(
     ("host", "inherited", "expected"),
@@ -111,20 +123,12 @@ def test_demo_inherited_pixi_env(tmp_path, demo, host, inherited, expected):
 
 
 @pytest.mark.parametrize("demo", DEMOS)
-@pytest.mark.parametrize("request_", ["12", "cu12", "dev-cu12"])
-def test_demo_rejects_x86_only_env_on_arm64(tmp_path, demo, request_):
-    chosen, result = _run(tmp_path, "gb10", ["bash", demo, "-g", "0", "-e", request_])
+@pytest.mark.parametrize("host", ["gh200-old-driver", "gtx1080"])
+def test_demo_rejects_unsupported_driver_or_gpu(tmp_path, demo, host):
+    chosen, result = _run(tmp_path, host, ["bash", demo, "-g", "0"])
     assert chosen is None
     assert result.returncode != 0
-    assert "ARM64" in result.stderr
-
-
-@pytest.mark.parametrize("demo", DEMOS)
-def test_demo_rejects_old_driver_on_arm64(tmp_path, demo):
-    chosen, result = _run(tmp_path, "gh200-old-driver", ["bash", demo, "-g", "0"])
-    assert chosen is None
-    assert result.returncode != 0
-    assert "CUDA 13 driver" in result.stderr
+    assert "No compatible locked CUDA toolkit" in result.stderr
 
 
 @pytest.mark.parametrize(
@@ -133,7 +137,7 @@ def test_demo_rejects_old_driver_on_arm64(tmp_path, demo):
 @pytest.mark.parametrize(
     ("host", "expected"),
     [
-        ("gb10", "default"),
+        ("gb10", "cu12"),
         ("gh200", "default"),
         ("a6000", "default"),
         ("rtx5090", "cu12"),
@@ -149,7 +153,7 @@ def test_memory_profile_env(tmp_path, script, host, expected):
     [
         ("gb10", "13", "default"),
         ("gb10", "cu13", "default"),
-        ("gb10", "12", "default"),
+        ("gb10", "12", "cu12"),
         ("a6000", "13", "default"),
         ("a6000", "bogus", "default"),
     ],

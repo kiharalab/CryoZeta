@@ -12,21 +12,14 @@
 # code remains under Apache-2.0; the combined work is distributed
 # under GPLv3.
 
-import os
-import shutil
 import string
-import subprocess
-import time
-import uuid
 from collections import OrderedDict, defaultdict
 from collections.abc import Callable, Iterable, Mapping, MutableMapping, Sequence
-from os.path import exists as opexists
 from typing import (
     Any,
 )
 
 import numpy as np
-from loguru import logger
 
 from cryozeta.data.constants import (
     PRO_STD_RESIDUES,
@@ -52,16 +45,7 @@ from cryozeta.openfold_local.data.msa_pairing import (
     deduplicate_unpaired_sequences,
 )
 from cryozeta.openfold_local.np import residue_constants
-from cryozeta.utils.distributed import DIST_WRAPPER
 
-# FeatureDict, make_dummy_msa_obj, convert_monomer_features
-# These are modified from openfold: data/data_pipeline
-try:
-    from cryozeta.openfold_local.data.tools import jackhmmer
-except ImportError:
-    print(
-        "Failed to import packages for searching MSA; can only run with precomputed MSA"
-    )
 FeatureDict = MutableMapping[str, np.ndarray]
 
 
@@ -1305,104 +1289,3 @@ def get_identifier_func(pairing_db: str) -> Callable:
         raise NotImplementedError(
             f"Identifier func for {pairing_db} is not implemented"
         )
-
-
-def run_msa_tool(
-    msa_runner,
-    fasta_path: str,
-    msa_out_path: str,
-    msa_format: str,
-    max_sto_sequences: int | None = None,
-) -> Mapping[str, Any]:
-    """Runs an MSA tool, checking if output already exists first."""
-    if msa_format == "sto" and max_sto_sequences is not None:
-        result = msa_runner.query(fasta_path, max_sto_sequences)[0]
-    else:
-        result = msa_runner.query(fasta_path)[0]
-
-    assert msa_out_path.split(".")[-1] == msa_format
-    with open(msa_out_path, "w") as f:
-        f.write(result[msa_format])
-
-    return result
-
-
-def search_msa(sequence: str, db_fpath: str, res_fpath: str = ""):
-    assert opexists(db_fpath), (
-        f"Database path for MSA searching does not exists:\n{db_fpath}"
-    )
-    seq_name = uuid.uuid4().hex
-    db_name = os.path.basename(db_fpath)
-    jackhmmer_binary_path = shutil.which("jackhmmer")
-    msa_runner = jackhmmer.Jackhmmer(
-        binary_path=jackhmmer_binary_path,
-        database_path=db_fpath,
-        n_cpu=2,
-    )
-    if res_fpath == "":
-        tmp_dir = f"/tmp/{uuid.uuid4().hex}"
-        res_fpath = os.path.join(tmp_dir, f"{seq_name}.a3m")
-    else:
-        tmp_dir = os.path.dirname(res_fpath)
-        os.makedirs(tmp_dir, exist_ok=True)
-    output_sto_path = os.path.join(tmp_dir, f"{seq_name}.sto")
-    with open((tmp_fasta_path := f"{tmp_dir}/{seq_name}_{db_name}.fasta"), "w") as f:
-        f.write(">query\n")
-        f.write(sequence)
-
-    logger.info(f"Searching MSA for {seq_name}\n. Will be saved to {output_sto_path}")
-    _ = run_msa_tool(msa_runner, tmp_fasta_path, output_sto_path, "sto")
-    if not opexists(output_sto_path):
-        logger.info(f"Failed to search MSA for {sequence} from the database {db_fpath}")
-        return
-
-    logger.info(f"Reformatting the MSA file. Will be saved to {res_fpath}")
-
-    cmd = f"/opt/hhsuite/scripts/reformat.pl {output_sto_path} {res_fpath}"
-    try:
-        subprocess.check_call(cmd, shell=True, executable="/bin/bash")
-    except Exception as e:
-        logger.info(f"Reformatting failed:\n {e}\nRetry {cmd}...")
-        time.sleep(1)
-        subprocess.check_call(cmd, shell=True, executable="/bin/bash")
-    if not os.path.exists(res_fpath):
-        logger.info(
-            f"Failed to reformat the MSA file. Please check the validity of the .sto file{output_sto_path}"
-        )
-        return
-
-
-def search_msa_paired(
-    sequence: str, pairing_db_fpath: str, non_pairing_db_fpath: str, idx: int = -1
-) -> tuple[str | None, int]:
-    tmp_dir = f"/tmp/{uuid.uuid4().hex}_{str(time.time()).replace('.', '_')}_{DIST_WRAPPER.rank}_{idx}"
-    os.makedirs(tmp_dir, exist_ok=True)
-    pairing_file = os.path.join(tmp_dir, "pairing.a3m")
-    search_msa(sequence, pairing_db_fpath, pairing_file)
-    if not os.path.exists(pairing_file):
-        return None, idx
-    non_pairing_file = os.path.join(tmp_dir, "non_pairing.a3m")
-    search_msa(sequence, non_pairing_db_fpath, non_pairing_file)
-    if not os.path.exists(non_pairing_file):
-        return None, idx
-    else:
-        return tmp_dir, idx
-
-
-def msa_parallel(sequences: dict[int, tuple[str, str, str]]) -> dict[int, str]:
-    from concurrent.futures import ThreadPoolExecutor
-
-    num_threads = 4
-    results = []
-    with ThreadPoolExecutor(max_workers=num_threads) as executor:
-        futures = [
-            executor.submit(search_msa_paired, seq[0], seq[1], seq[2], idx)
-            for idx, seq in sequences.items()
-        ]
-        # Wait for all threads to complete
-        for future in futures:
-            results.append(future.result())
-    msa_res = {}
-    for x in results:
-        msa_res[x[1]] = x[0]
-    return msa_res

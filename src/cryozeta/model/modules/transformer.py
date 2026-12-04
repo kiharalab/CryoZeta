@@ -62,7 +62,6 @@ class AttentionPairBias(nn.Module):
         assert c_a % n_heads == 0
         self.n_heads = n_heads
         self.has_s = has_s
-        self.use_triton_pair_bias = False
         if has_s:
             # Line2
             self.layernorm_a = AdaptiveLayerNorm(c_a=c_a, c_s=c_s)
@@ -182,8 +181,7 @@ class AttentionPairBias(nn.Module):
 
     def _uses_triton(self, x: torch.Tensor) -> bool:
         return (
-            self.use_triton_pair_bias
-            and not self.training
+            not self.training
             and x.is_cuda
             and not torch.is_grad_enabled()
             and not torch.compiler.is_compiling()
@@ -191,10 +189,11 @@ class AttentionPairBias(nn.Module):
 
     def _try_triton_attention(self, a: torch.Tensor, bias: torch.Tensor):
         length = a.size(-2)
+        c_hidden = self.attention.c_hidden
         if (
             a.ndim not in (2, 3)
             or length < 256
-            or self.attention.c_hidden not in (16, 32, 48, 64)
+            or not (1 <= c_hidden <= 64)
             or self.attention.use_efficient_implementation
             or self.attention.attn_weight_dropout_p
             or bias.shape != (*a.shape[:-2], self.n_heads, length, length)
@@ -202,28 +201,42 @@ class AttentionPairBias(nn.Module):
             or bias.device != a.device
         ):
             return None
-        try:
-            from cryozeta.kernels.triton_triangle import try_triangle
-        except (ImportError, OSError):
-            return None
         q, k, v = self.attention._prep_qkv(a, a)
         if q.dtype != bias.dtype:
             return None
-        # Samples use the row dimension of the streaming attention kernel.
-        mask = q.new_zeros((1, 1, 1, length))
-        if a.ndim == 2:
-            q, k, v, bias = (t.unsqueeze(0) for t in (q, k, v, bias))
-        output = try_triangle(q, k, v, (mask, bias))
+        if c_hidden in (16, 32, 48, 64):
+            try:
+                from cryozeta.kernels.triattn_triton import try_triangle
+            except (ImportError, OSError):
+                try_triangle = None
+            if try_triangle is not None:
+                # Samples use the row dimension of the streaming attention kernel.
+                mask = q.new_zeros((1, 1, 1, length))
+                q_t, k_t, v_t, bias_t = (
+                    tuple(t.unsqueeze(0) for t in (q, k, v, bias))
+                    if a.ndim == 2
+                    else (q, k, v, bias)
+                )
+                output = try_triangle(q_t, k_t, v_t, (mask, bias_t))
+                if output is not None:
+                    if a.ndim == 2:
+                        output = output.squeeze(0)
+                    return self.attention._wrap_up(output.transpose(-2, -3), a)
+        try:
+            from cryozeta.kernels.point_residue_attn_triton import (
+                try_pair_bias_flash_attention,
+            )
+        except (ImportError, OSError):
+            return None
+        output = try_pair_bias_flash_attention(q, k, v, bias)
         if output is None:
             return None
-        if a.ndim == 2:
-            output = output.squeeze(0)
-        return self.attention._wrap_up(output.transpose(-2, -3), a)
+        return self.attention._wrap_up(output, a)
 
     def project_pair_bias(self, z: torch.Tensor) -> torch.Tensor:
         if self._uses_triton(z):
             try:
-                from cryozeta.kernels.triton_pair_bias import try_project_pair_bias
+                from cryozeta.kernels.pair_bias_triton import try_project_pair_bias
             except (ImportError, OSError):
                 pass
             else:

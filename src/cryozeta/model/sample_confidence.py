@@ -16,8 +16,26 @@
 import torch
 from ml_collections.config_dict import ConfigDict
 
-from cryozeta.metrics.clash import Clash
-from cryozeta.utils.distributed import traverse_and_aggregate
+from cryozeta.model.clash import Clash
+
+
+def traverse_and_aggregate(dict_list, aggregation_func=None):
+    """Traverse list of dicts and merge into a single dict with leaf values joined to list."""
+    merged_dict = {}
+    all_keys = set().union(*dict_list)
+    for key in all_keys:
+        agg_value = [m[key] for m in dict_list if key in m]
+
+        if isinstance(agg_value[0], dict):
+            merged_dict[key] = traverse_and_aggregate(
+                agg_value, aggregation_func=aggregation_func
+            )
+        else:
+            if aggregation_func is not None:
+                agg_value = aggregation_func(agg_value)
+            merged_dict[key] = agg_value
+
+    return merged_dict
 
 
 def merge_per_sample_confidence_scores(summary_confidence_list: list[dict]) -> dict:

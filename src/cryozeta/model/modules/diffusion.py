@@ -16,8 +16,8 @@
 import torch
 import torch.nn as nn
 
-from cryozeta.kernels.triton_pair_conditioning import project_pair_conditioning
-from cryozeta.kernels.triton_relpos import (
+from cryozeta.kernels.pair_conditioning_triton import project_pair_conditioning
+from cryozeta.kernels.relpos_triton import (
     pack_relpos_weight,
     project_relpos,
     relpos_dtype,
@@ -103,8 +103,7 @@ class DiffusionConditioning(nn.Module):
             or not z_trunk.is_cuda
             or not z_trunk.is_contiguous()
             or z_trunk.dtype not in (torch.float32, torch.bfloat16)
-            or (trunk_dtype or z_trunk.dtype) != torch.float32
-            or torch.is_autocast_enabled("cuda")
+            or trunk_dtype not in (None, z_trunk.dtype, torch.float32)
             or self.c_z != 128
         ):
             return False
@@ -113,7 +112,12 @@ class DiffusionConditioning(nn.Module):
         if not shape or z_trunk.shape != (*shape, shape[-1], self.c_z):
             return False
         weight = self.relpe.linear_no_bias.weight
-        return relpos_dtype(features, weight) == torch.float32 and all(
+        dtype = relpos_dtype(features, weight)
+        if dtype not in (torch.float32, torch.bfloat16):
+            return False
+        if dtype == torch.float32 and (trunk_dtype or z_trunk.dtype) != torch.float32:
+            return False
+        return all(
             param.device == z_trunk.device
             and param.dtype == torch.float32
             and param.is_contiguous()
@@ -130,15 +134,15 @@ class DiffusionConditioning(nn.Module):
         z_trunk: torch.Tensor,
         input_feature_dict: dict[str, torch.Tensor | int | float | dict],
     ) -> torch.Tensor:
-        # Bound the FP32 relpos staging buffer to 16 MiB at 128 channels.
+        # The largest relpos staging tile is 16 MiB at 128 channels.
         tile_rows = 32768
         trunk = z_trunk.view(-1, self.c_z)
-        output = torch.empty_like(trunk, dtype=torch.float32)
-        relpos = output.new_empty((min(tile_rows, trunk.shape[0]), self.c_z))
         features = self.relpe._index_features(input_feature_dict)
-        packed_weight = pack_relpos_weight(
-            self.relpe.linear_no_bias.weight, torch.float32
-        )
+        weight = self.relpe.linear_no_bias.weight
+        dtype = relpos_dtype(features, weight)
+        output = torch.empty_like(trunk, dtype=dtype)
+        relpos = output.new_empty((min(tile_rows, trunk.shape[0]), self.c_z))
+        packed_weight = pack_relpos_weight(weight, dtype)
         for start in range(0, trunk.shape[0], tile_rows):
             end = min(start + tile_rows, trunk.shape[0])
             tile_relpos = relpos[: end - start]
@@ -161,7 +165,7 @@ class DiffusionConditioning(nn.Module):
                 self.layernorm_z.eps,
             )
             for transition in (self.transition_z1, self.transition_z2):
-                if not transition.add_fused_residual_(tile):
+                if not transition.add_fused_residual_(tile, default_budget=16 * 2**20):
                     tile.add_(transition(tile))
         return output.view(z_trunk.shape)
 

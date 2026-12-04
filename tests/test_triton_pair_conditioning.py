@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from cryozeta.kernels.triton_relpos import triton
+from cryozeta.kernels.relpos_triton import triton
 from cryozeta.model.modules.diffusion import DiffusionModule
 
 pytestmark = pytest.mark.skipif(
@@ -9,7 +9,8 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def test_diffusion_caller_casts_and_conditions_pairs_in_tiles(monkeypatch):
+@pytest.mark.parametrize("autocast", [False, True])
+def test_diffusion_caller_casts_and_conditions_pairs_in_tiles(monkeypatch, autocast):
     model = (
         DiffusionModule(
             atom_encoder={"n_blocks": 0, "n_heads": 4},
@@ -32,7 +33,10 @@ def test_diffusion_caller_casts_and_conditions_pairs_in_tiles(monkeypatch):
         "token_index": index,
     }
     trunk = torch.randn(tokens, tokens, 128, device="cuda", dtype=torch.bfloat16)
-    with torch.no_grad():
+    with (
+        torch.no_grad(),
+        torch.autocast("cuda", dtype=torch.bfloat16, enabled=autocast),
+    ):
         for transition in (conditioning.transition_z1, conditioning.transition_z2):
             transition.linear_no_bias.weight.normal_(std=0.03)
         with monkeypatch.context() as patch:
@@ -57,5 +61,12 @@ def test_diffusion_caller_casts_and_conditions_pairs_in_tiles(monkeypatch):
         actual = model.compute_pair_conditioning(
             trunk, features, True, trunk_dtype=torch.float32
         )
-    torch.testing.assert_close(actual, expected, rtol=2e-5, atol=4e-6)
-    torch.testing.assert_close(already_cast, expected, rtol=2e-5, atol=4e-6)
+    if autocast:
+        assert actual.dtype == already_cast.dtype == torch.bfloat16
+        for output in (actual, already_cast):
+            delta = output.float() - expected.float()
+            assert delta.norm() / expected.float().norm() < 0.003
+            assert delta.abs().max() <= 0.03125
+    else:
+        torch.testing.assert_close(actual, expected, rtol=2e-5, atol=4e-6)
+        torch.testing.assert_close(already_cast, expected, rtol=2e-5, atol=4e-6)

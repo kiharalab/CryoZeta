@@ -40,7 +40,7 @@ def test_pair_transition_cpu_exact(length, dtype):
 
 @pytest.mark.parametrize("length", [319, 3201, 4096])
 @pytest.mark.parametrize("activation_dtype", [torch.bfloat16, torch.float32])
-def test_pair_transition_cuda_exact(length, activation_dtype):
+def test_pair_transition_cuda_default_triton(length, activation_dtype):
     if not torch.cuda.is_available() or torch.cuda.get_device_capability()[0] < 8:
         pytest.skip("Requires CUDA SM80 or newer")
     torch.manual_seed(17)
@@ -53,19 +53,21 @@ def test_pair_transition_cuda_exact(length, activation_dtype):
     with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
         layer.linear_no_bias.weight.normal_(std=0.04)
         expected = x + _native_update(layer, x, 1 if length < 3200 else 8)
-        reference_shapes, shapes = shapes, []
+        shapes.clear()
         actual = layer.add_residual(x, inplace_safe=True)
     hook.remove()
-    assert shapes == reference_shapes
+    assert shapes == [], "Expected default Triton Transition rather than PyTorch linear"
     assert actual is x
-    assert torch.equal(actual.view(torch.uint8), expected.view(torch.uint8))
+    delta = actual.float() - expected.float()
+    assert (delta.norm() / expected.float().norm()).item() < 0.002
+    assert delta.abs().max().item() < 0.032
 
 
 def test_pair_transition_cuda_full_pair_exact():
     if not torch.cuda.is_available() or torch.cuda.get_device_capability()[0] < 8:
         pytest.skip("Requires CUDA SM80 or newer")
-    if torch.cuda.mem_get_info()[0] < 12 * 2**30:
-        pytest.skip("Requires 12 GiB free for the full-size PyTorch reference")
+    if torch.cuda.mem_get_info()[0] < 4 * 2**30:
+        pytest.skip("Requires 4 GiB free")
     torch.manual_seed(96)
     layer = Transition(128, 4).cuda().eval()
     x = torch.randn(1980, 1980, 128, device="cuda", dtype=torch.bfloat16)
@@ -75,12 +77,9 @@ def test_pair_transition_cuda_full_pair_exact():
     )
     with torch.no_grad(), torch.autocast("cuda", dtype=x.dtype):
         layer.linear_no_bias.weight.normal_(std=0.04)
-        # Preserve the already qualified native schedule of the base commit.
         expected = x + layer(x)
-        reference_rows, rows = rows, []
         actual = layer.add_residual(x, inplace_safe=True)
     hook.remove()
-    print(f"full-pair Transition GEMM rows={rows}")
+    assert rows == [], "Expected default Triton Transition rather than PyTorch linear"
     assert actual is x
-    assert rows == reference_rows
     assert torch.equal(actual.view(torch.uint8), expected.view(torch.uint8))

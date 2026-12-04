@@ -1,5 +1,43 @@
 import os
 from pathlib import Path
+from typing import Any
+
+
+def is_safe_entry_name(name: Any) -> bool:
+    """Check that a job entry name is a single filesystem component."""
+    return (
+        isinstance(name, str)
+        and bool(name.strip())
+        and name not in {".", ".."}
+        and not any(ch in "/\\" or ord(ch) < 32 for ch in name)
+    )
+
+
+def validate_entry_names(entries: Any) -> list[str]:
+    """Validate the job entry list and return its distinct names in input order."""
+    if not isinstance(entries, list) or not entries:
+        raise ValueError("Input JSON must contain a non-empty list of entries")
+    names = []
+    seen = set()
+    for index, item in enumerate(entries, 1):
+        name = item.get("name") if isinstance(item, dict) else None
+        if not is_safe_entry_name(name):
+            raise ValueError(f"Entry {index} needs a safe, non-empty name")
+        if name in seen:
+            raise ValueError(f"Duplicate entry name: {name!r}")
+        names.append(name)
+        seen.add(name)
+    return names
+
+
+def resolve_entry_dir(root: str | Path, name: str, *parts: str) -> Path:
+    """Resolve an entry subdirectory and reject symlink redirection."""
+    if not is_safe_entry_name(name):
+        raise ValueError("Invalid entry name")
+    path = Path(root).expanduser().resolve().joinpath(name, *parts)
+    if path.resolve() != path:
+        raise ValueError(f"Entry path is redirected by a symbolic link: {path}")
+    return path
 
 
 def get_repo_root() -> Path:

@@ -12,7 +12,7 @@ from cryozeta.openfold_local.model.primitives import LayerNorm
 def test_recycle_preserves_affine_rounding_and_init(previous):
     if torch.cuda.get_device_capability()[0] < 8:
         pytest.skip("requires CUDA BF16 tensor cores")
-    from cryozeta.kernels.triton_pair_recycling import recycle_pair
+    from cryozeta.kernels.pair_recycling_triton import recycle_pair
 
     torch.manual_seed(33)
     norm = LayerNorm(128).cuda().eval()

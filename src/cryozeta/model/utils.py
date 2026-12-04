@@ -13,6 +13,8 @@
 # under GPLv3.
 
 
+from contextlib import nullcontext
+
 import numpy as np
 import torch
 import torch.nn as nn
@@ -473,3 +475,42 @@ def simple_merge_dict_list(dict_list: list[dict]) -> dict:
     for k, v in merged_dict.items():
         merged_dict[k] = np.concatenate(v)
     return merged_dict
+
+
+def autocasting_disable_decorator(disable_casting: bool):
+    """
+    Decorator to disable autocasting for a function.
+
+    Args:
+        disable_casting (bool): If True, disables autocasting; otherwise, uses the default autocasting context.
+
+    Returns:
+        function: A decorator that wraps the function with the specified autocasting context.
+    """
+
+    def func_wrapper(func):
+        def new_func(*args, **kwargs):
+            _amp_context = (
+                torch.autocast(device_type="cuda", enabled=False)
+                if disable_casting
+                else nullcontext()
+            )
+
+            def cast_float_tensor(value):
+                if (
+                    disable_casting
+                    and isinstance(value, torch.Tensor)
+                    and torch.is_floating_point(value)
+                ):
+                    return value.to(dtype=torch.float32)
+                return value
+
+            with _amp_context:
+                return func(
+                    *(cast_float_tensor(value) for value in args),
+                    **{key: cast_float_tensor(value) for key, value in kwargs.items()},
+                )
+
+        return new_func
+
+    return func_wrapper

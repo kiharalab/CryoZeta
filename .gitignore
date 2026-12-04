@@ -17,6 +17,8 @@ lock
 build/
 develop-eggs/
 dist/
+!src/cryozeta/runner/ui/dist/
+src/cryozeta/runner/ui/dist/**/*.map
 node_modules/
 *.tsbuildinfo
 *.sif
@@ -149,7 +151,7 @@ experiments/
 
 */components.v20240608.cif
 */components.v20240608.cif.rdkit_mol.pkl
-
 assets/
+!src/cryozeta/runner/ui/dist/assets/
 externals/
 .ruff_cache/

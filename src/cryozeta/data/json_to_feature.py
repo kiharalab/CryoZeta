@@ -13,27 +13,38 @@
 # under GPLv3.
 
 import copy
+import math
 
 import numpy as np
 import torch
 from biotite.structure import AtomArray
 
-from cryozeta.data.data_transforms_em import (
+from cryozeta.configs.configs_inference import DEFAULT_SUPPORT_POINT_RATIO
+from cryozeta.data.atom_annotations import AddAtomArrayAnnot
+from cryozeta.data.em_features import (
     get_pointpair,
     get_pointresiduepair,
+    load_detection_pt,
     make_seq_mask,
-    parse_mrc,
 )
 from cryozeta.data.featurizer import Featurizer
 from cryozeta.data.json_parser import add_entity_atom_array, remove_leaving_atoms
-from cryozeta.data.parser import AddAtomArrayAnnot
 from cryozeta.data.tokenizer import AtomArrayTokenizer, TokenArray
 
 
 class SampleDictToFeatures:
-    def __init__(self, single_sample_dict, em_file_dir):
+    def __init__(
+        self,
+        single_sample_dict,
+        em_file_dir,
+        *,
+        support_point_ratio: float = DEFAULT_SUPPORT_POINT_RATIO,
+    ):
+        if not math.isfinite(support_point_ratio) or support_point_ratio <= 0:
+            raise ValueError("support_point_ratio must be finite and greater than zero")
         self.single_sample_dict = single_sample_dict
         self.em_file_dir = em_file_dir
+        self.support_point_ratio = support_point_ratio
         self.input_dict = add_entity_atom_array(single_sample_dict)
         self.entity_poly_type = self.get_entity_poly_type()
 
@@ -318,17 +329,14 @@ class SampleDictToFeatures:
         )
 
         feature_dict["sequences"] = self.single_sample_dict["sequences"]
-        n_supportpoints = feature_dict["restype"].shape[0]
-        if n_supportpoints > 2000:
-            n_supportpoints = 2000
-        # n_supportpoints = int(n_supportpoints * 0.9)
-        # n_supportpoints = -1
+        n_tokens = feature_dict["restype"].shape[0]
+        n_supportpoints = max(1, math.floor(n_tokens * self.support_point_ratio))
 
         name = self.single_sample_dict["name"]
         em_file_path = self.single_sample_dict.get("em_file")
         if em_file_path is None or not em_file_path:
             em_file_path = f"{self.em_file_dir}/{name}/CryoZeta-Detection/{name}.pt"
-        em = parse_mrc(
+        em = load_detection_pt(
             None,
             n_supportpoints,
             em_file=em_file_path,

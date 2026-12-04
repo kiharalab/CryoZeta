@@ -46,8 +46,6 @@ model_configs = {
         1
     ),  # NOTE: Number of blocks in each activation checkpoint, if None, no checkpointing is performed.
     # switch of kernels
-    "use_memory_efficient_kernel": False,
-    "use_deepspeed_evo_attention": False,  # Accepted by older launchers.
     "use_flash": False,
     "use_lma": False,
     "use_xformer": False,
@@ -64,18 +62,9 @@ model_configs = {
         "diffusion_pair_bias_cache_mib": 64,  # 0 disables the PyTorch attention cache
         "cache_diffusion_atom_conditioning": True,
         "use_confidence_head": False,
-        "triangle_attention_backend": "triton",
-        # Approximate BF16 Triton paths are individually opt-in.
-        "use_triton_trimul": False,
-        "use_triton_opm_projection": False,
-        "use_tiled_opm_projection": False,
-        "use_triton_pair_bias": False,
-        "use_triton_triangle_pair_bias": False,
-        "use_triton_point_residue": False,
+        # Experimental/non-trunk Triton paths remain opt-in.
         "use_triton_msa_weighted_averaging": False,
         "use_triton_pair_recycling": False,
-        "use_fpf_trimul": False,
-        "use_biokernels_trimul": True,
         "transition_chunk_budget_mib": 0,
         "use_triton_confidence_transition": False,
         "lddt_metrics_sparse_enable": GlobalConfigValue("loss_metrics_sparse_enable"),

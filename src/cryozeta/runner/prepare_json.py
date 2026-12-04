@@ -607,17 +607,54 @@ def append(
     console.print(f"\n[green]✓ Updated {path} ({len(entries)} entries total)[/green]")
 
 
-@app.command()
 def ui(
-    port: int = typer.Option(8501, help="Port for the web UI server."),
+    port: int = typer.Option(
+        8501, min=1, max=65535, help="Port for the web UI server."
+    ),
+    host: str = typer.Option(
+        "127.0.0.1", help="IPv4 bind address. Use the LAN IP for remote access."
+    ),
+    read_only: bool = typer.Option(
+        False, "--read-only", help="Serve a preview without uploads or job controls."
+    ),
+    workspace_dir: Path | None = typer.Option(
+        None,
+        "--workspace-dir",
+        help="Writable directory for job inputs and outputs. Defaults to the current working directory.",
+    ),
 ):
-    """Launch the browser-based JSON preparation UI."""
-    from cryozeta.runner.prepare_json_ui import run_server
+    """Launch the CryoZeta Web UI."""
+    import os
+    from ipaddress import IPv4Address
 
-    console.print(f"[bold]Launching CryoZeta JSON Prep UI on port {port}...[/bold]")
-    console.print(f"Open http://localhost:{port} in your browser.")
-    console.print(f"For SSH access: ssh -L {port}:localhost:{port} <user>@<host>")
-    run_server(port=port)
+    from cryozeta.runner.prepare_json_ui import resolve_workspace_dir, run_server
+
+    try:
+        address = IPv4Address(host)
+    except ValueError as e:
+        raise typer.BadParameter("Enter an IPv4 address", param_hint="--host") from e
+    if address.is_unspecified or address.is_multicast:
+        raise typer.BadParameter(
+            "Enter a specific interface address", param_hint="--host"
+        )
+
+    try:
+        resolved_workspace = resolve_workspace_dir(workspace_dir, read_only=read_only)
+    except ValueError as e:
+        raise typer.BadParameter(str(e), param_hint="--workspace-dir") from e
+
+    password = os.environ.pop("CRYOZETA_UI_PASSWORD", "") or None
+    run_server(
+        port=port,
+        host=str(address),
+        password=password,
+        read_only=read_only,
+        workspace_dir=resolved_workspace,
+    )
+
+
+def webui_cli():
+    typer.run(ui)
 
 
 @app.command()

@@ -11,7 +11,6 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-import sys
 from collections.abc import Callable
 from typing import Any
 
@@ -23,14 +22,7 @@ BLOCK_ARGS = list[BLOCK_ARG]
 
 
 def get_checkpoint_fn():
-    deepspeed = sys.modules.get("deepspeed")
-    deepspeed_is_configured = deepspeed is not None and deepspeed.checkpointing.is_configured()
-    if deepspeed_is_configured:
-        checkpoint = deepspeed.checkpointing.checkpoint
-    else:
-        checkpoint = torch.utils.checkpoint.checkpoint
-
-    return checkpoint
+    return torch.utils.checkpoint.checkpoint
 
 
 @torch.jit.ignore
