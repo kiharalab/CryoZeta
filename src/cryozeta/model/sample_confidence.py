@@ -16,7 +16,7 @@
 import torch
 from ml_collections.config_dict import ConfigDict
 
-from cryozeta.metrics.clash import Clash
+from cryozeta.model.clash import Clash
 
 
 def traverse_and_aggregate(dict_list, aggregation_func=None):

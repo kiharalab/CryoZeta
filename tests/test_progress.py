@@ -23,7 +23,7 @@ from cryozeta.configs.configs_data import data_configs
 from cryozeta.em.utils import sliding_window_inference
 from cryozeta.model import cryozeta as cryozeta_mod
 from cryozeta.model.cryozeta import CryoZeta
-from cryozeta.model.generator import InferenceNoiseScheduler, sample_diffusion
+from cryozeta.model.diffusion_sampler import InferenceNoiseScheduler, sample_diffusion
 from cryozeta.model.modules.empairformer import EMPairformerStack
 from cryozeta.runner import combine, dumper, inference_detection
 from cryozeta.utils.progress import (

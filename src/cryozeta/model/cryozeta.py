@@ -25,9 +25,16 @@ from loguru import logger
 from torch.profiler import record_function
 from tqdm import tqdm
 
+from cryozeta.em.fitting import (
+    FitModelPoints,
+    FitModelPointsTeaser,
+    FitModelVESPER,
+    PointResidueMatching,
+    SetPntResAffinity,
+)
 from cryozeta.em.strucblur import MapScorer
 from cryozeta.model import sample_confidence
-from cryozeta.model.generator import (
+from cryozeta.model.diffusion_sampler import (
     InferenceNoiseScheduler,
     sample_diffusion,
 )
@@ -51,13 +58,6 @@ from .modules.empairformer import (
     MSAModule,
     MSAPairWeightedAveraging,
     TemplateEmbedder,
-)
-from .modules.fitting import (
-    FitModelPoints,
-    FitModelPointsTeaser,
-    FitModelVESPER,
-    PointResidueMatching,
-    SetPntResAffinity,
 )
 from .modules.head import DistogramHead, PointNoiseHead, PointResidueClassHead
 from .modules.primitives import LinearNoBias, Transition

@@ -26,8 +26,8 @@ from Bio.SVDSuperimposer import SVDSuperimposer
 from loguru import logger
 from scipy.spatial import KDTree
 
+from cryozeta.em.descriptors import compute_descriptors
 from cryozeta.em.strucblur import MapScorer
-from cryozeta.model.modules.calc_descriptors import compute_descriptors
 
 # =============================================================================
 # Recall / F1 Metrics

@@ -93,7 +93,7 @@ from cryozeta.configs.configs_inference import (
     inference_configs,
 )
 from cryozeta.data.utils import load_atom_array_npz
-from cryozeta.model.modules.fitting import calculate_query_recall
+from cryozeta.em.fitting import calculate_query_recall
 from cryozeta.runner.inference import main as inference_main
 
 logger = logging.getLogger(__name__)
