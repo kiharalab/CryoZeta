@@ -4,7 +4,7 @@ import pytest
 import torch
 
 from cryozeta.data import json_to_feature
-from cryozeta.data.data_transforms_em import MrcObject, make_em_features
+from cryozeta.data.em_features import MrcObject, make_em_features
 
 
 @pytest.mark.parametrize(
@@ -32,11 +32,11 @@ def test_inference_support_point_target(monkeypatch, n_tokens, options, expected
         monkeypatch.setattr(json_to_feature, name, lambda features, *_: features)
     sampler_calls = []
 
-    def parse_mrc(_, target, *, em_file):
+    def fake_load_detection_pt(_, target, *, em_file):
         sampler_calls.append((target, em_file))
         return {}
 
-    monkeypatch.setattr(json_to_feature, "parse_mrc", parse_mrc)
+    monkeypatch.setattr(json_to_feature, "load_detection_pt", fake_load_detection_pt)
     sample = {"name": "test", "sequences": [], "em_file": "test.pt"}
     json_to_feature.SampleDictToFeatures(sample, "", **options).get_feature_dict()
     assert sampler_calls == [(expected, "test.pt")]

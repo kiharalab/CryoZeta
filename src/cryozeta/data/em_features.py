@@ -13,10 +13,10 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Data transforms for cryo-EM support point features.
+"""Cryo-EM support-point loading, sampling, and pair-feature construction.
 
-Handles parsing of pre-processed EM map data (.pt files), support point
-sampling/cropping, and construction of point-pair and point-residue pair
+Handles loading pre-processed EM detection outputs (``.pt`` files), support
+point thinning/cropping, and constructing point-pair and point-residue pair
 representations used by the model.
 """
 
@@ -29,21 +29,15 @@ import torch
 from loguru import logger
 
 from cryozeta.configs.configs_base import configs as configs_base
-from cryozeta.data.data_em import (
-    PointPairRepresentationEmbedding,
-    pointResiduePairRepresentationEmbedding,
-)
 
 # ---------------------------------------------------------------------------
-# Type aliases
+# Type aliases & constants
 # ---------------------------------------------------------------------------
 FeatureDict = MutableMapping[str, np.ndarray]
 
-# ---------------------------------------------------------------------------
-# Constants
-# ---------------------------------------------------------------------------
-DEFAULT_MAP_DIR = "/home/zhan1797/scratch/output_em"
-DEFAULT_MAPPING_FILE = "/scratch/gautschi/zhan1797/full_dataset_2502.csv"
+_MANIFOLD_MIN_BIN = 2.3125
+_MANIFOLD_MAX_BIN = 21.6875
+_MANIFOLD_BINS = 50
 
 # Cropping thresholds for support-point selection around ground-truth CA atoms
 CROP_DISTANCE_THRESHOLD = 5.0  # Angstroms
@@ -56,21 +50,150 @@ NUM_ALL_AA = 28  # 20 protein + 4 DNA + 4 RNA
 
 
 # ---------------------------------------------------------------------------
-# Data container
+# Embedding helpers
+# ---------------------------------------------------------------------------
+def make_one_hot(x: torch.Tensor, num_classes: int) -> torch.Tensor:
+    """Convert integer tensor to one-hot encoding."""
+    x_one_hot = torch.zeros(*x.shape, num_classes, device=x.device)
+    x_one_hot.scatter_(-1, x.unsqueeze(-1), 1)
+    return x_one_hot
+
+
+def manifold_connection(
+    assign_conf: torch.Tensor, num_clust: int | None = None
+) -> torch.Tensor:
+    """Create binary connectivity matrix for points in the same cluster."""
+    assign_onehot = make_one_hot(assign_conf, num_clust)
+    return torch.matmul(assign_onehot, assign_onehot.T)
+
+
+def _distance_bin_indices(
+    distance: torch.Tensor, min_bin: float, max_bin: float, no_bins: int
+) -> torch.Tensor:
+    boundaries = torch.linspace(min_bin, max_bin, no_bins - 1)
+    # Nonnegative, ascending distance thresholds keep linspace ordered.
+    if not 0 <= min_bin <= max_bin <= torch.finfo(boundaries.dtype).max:
+        return torch.sum(distance[..., None] > boundaries, dim=-1)
+
+    # A value equal to a boundary belongs in the lower bin. A NaN compares
+    # false against every boundary, so restore bin zero after bucketizing.
+    indices = torch.bucketize(distance.contiguous(), boundaries, right=False)
+    if distance.is_floating_point():
+        indices.masked_fill_(distance.isnan(), 0)
+    return indices
+
+
+def get_1d_sincos_pos_embed_from_grid(embed_dim: int, pos) -> np.ndarray:
+    """Generate 1D sinusoidal positional embeddings.
+
+    Reference: https://github.com/facebookresearch/mae/blob/efb2a8062c206524e35e47d04501ed4f544c0ae8/util/pos_embed.py#L49C1-L49C1
+    """
+    assert embed_dim % 2 == 0
+    omega = np.arange(embed_dim // 2, dtype=float)
+    omega /= embed_dim / 2.0
+    omega = 1.0 / 10000**omega
+
+    pos = pos.reshape(-1)
+    out = np.einsum("m,d->md", pos, omega)
+
+    emb_sin = np.sin(out)
+    emb_cos = np.cos(out)
+    return np.concatenate([emb_sin, emb_cos], axis=1)
+
+
+def PointPairRepresentationEmbedding(
+    Q,
+    M_conf,
+    p,
+    assign_conf,
+    num_clust,
+    ca_prob,
+    eps=1e-9,
+    min_bin=2.3125,
+    max_bin=21.6875,
+    no_bins=39,
+    use_interpolate_confidence=True,
+):
+    """Create point pair representation embedding.
+
+    Returns:
+        Point pair features of shape:
+        - (p, p, 114) if use_interpolate_confidence=True
+        - (p, p, 99) if use_interpolate_confidence=False
+    """
+    if use_interpolate_confidence:
+        w_point = torch.zeros(p, p, 114)  # 3 + 39 + 21 + 50 + 1
+    else:
+        w_point = torch.zeros(p, p, 99)  # 3 + 39 + 6 + 50 + 1
+
+    # Orientation feature: normalized pairwise differences (3D)
+    orientation = Q[:, None, :] - Q[None, :, :]
+    norm = torch.norm(torch.abs(orientation) + eps, dim=-1, keepdim=True)
+    w_point[:, :, 0:3] = orientation / norm
+
+    # Distance feature: binned pairwise distances (39D)
+    distance = torch.cdist(Q, Q)
+    distance_bins = _distance_bin_indices(distance, min_bin, max_bin, no_bins)
+    if no_bins == 39:
+        w_point[:, :, 3:42].scatter_(-1, distance_bins.unsqueeze(-1), 1)
+    else:
+        w_point[:, :, 3:42] = make_one_hot(distance_bins, no_bins)
+
+    # Confidence feature: endpoint confidence values (6D)
+    w_point[:, :, 42:45] = ca_prob[None, :, :]
+    w_point[:, :, 45:48] = ca_prob[:, None, :]
+
+    if use_interpolate_confidence:
+        # Interpolated confidence (15D)
+        w_point[:, :, 48:63] = M_conf.view(p, p, 15)
+        manifold_start = 63
+    else:
+        manifold_start = 48
+
+    # High-resolution manifold bins use the original pairwise distances.
+    manifold_end = manifold_start + _MANIFOLD_BINS
+    manifold_bins = _distance_bin_indices(
+        distance, _MANIFOLD_MIN_BIN, _MANIFOLD_MAX_BIN, _MANIFOLD_BINS
+    )
+    w_point[:, :, manifold_start:manifold_end].scatter_(
+        -1, manifold_bins.unsqueeze(-1), 1
+    )
+    w_point[:, :, manifold_end] = manifold_connection(assign_conf, num_clust)
+
+    return w_point
+
+
+def pointResiduePairRepresentationEmbedding(aatype, asym_ids, Q, A_conf, p, r):
+    """Create point-to-residue pair representation embedding.
+
+    Returns:
+        Point-residue features of shape (p, r, 125)
+        Components: 32 (aa type) + 28 (confidence) + 64 (pos encoding) + 1
+    """
+    x = torch.zeros(p, r, 32 + 28 + 64 + 1)
+
+    # Amino acid features (32D)
+    x[:, :, 0:32] = aatype
+
+    # Confidence features (28D)
+    x[:, :, 32:60] = A_conf.unsqueeze(1)
+
+    # Sinusoidal positional encoding (64D)
+    pos_emd = get_1d_sincos_pos_embed_from_grid(64, asym_ids)
+    x[:, :, 60:124] = torch.tensor(pos_emd)
+
+    # Affinity feature placeholder (1D) - set to 1 after second recycle
+    # x[:, :, 124] remains 0 (initialized)
+
+    return x
+
+
+# ---------------------------------------------------------------------------
+# Data container & loading
 # ---------------------------------------------------------------------------
 @dataclasses.dataclass(frozen=True)
 class MrcObject:
-    """Container for pre-processed cryo-EM map data.
-
-    Attributes:
-        file_id: Unique identifier (e.g. PDB ID) for this entry.
-        ca_data: Predicted main-atom coordinates, shape (N, 3).
-        aa_data: Per-point residue-type features, shape (N, 20) or (N, 28).
-        cluster: Cluster IDs for each point, shape (N,).
-        ca_prob: Main-atom confidence scores, shape (N,) or (N, 3).
-        interpolate_confidence: Optional pairwise interpolated confidence,
-            shape (N, N, 5) or (N, N, 5, 3).
-    """
+    """Container for pre-processed cryo-EM detection output."""
 
     file_id: str
     ca_data: torch.Tensor
@@ -80,39 +203,12 @@ class MrcObject:
     interpolate_confidence: torch.Tensor | None = None
 
 
-# ---------------------------------------------------------------------------
-# Parsing
-# ---------------------------------------------------------------------------
-def _load_mapping(mapping_file: str) -> dict:
-    """Load PDB-ID -> EMDB-ID mapping from a CSV file."""
-    with open(mapping_file) as f:
-        lines = f.read().splitlines()
-    rows = [line.split(",")[:2] for line in lines[1:]]
-    return {row[0]: row[1] for row in rows}
-
-
-def parse_mrc(
+def load_detection_pt(
     file_id: str,
     n_supportpoints: int,
     em_file: str,
 ) -> FeatureDict:
-    """Load a pre-processed EM .pt file and return sampled EM features.
-
-    Args:
-        file_id: Identifier propagated into the MrcObject.
-        n_supportpoints: Number of support points to sample.
-        curr_pdb_id: PDB ID used to look up the corresponding .pt file.
-        map_dir: Directory containing the .pt map files.
-        mapping_file: Path to the CSV that maps PDB IDs to .pt file stems.
-
-    Returns:
-        A feature dictionary with keys: ``cluster``, ``em_support_points``,
-        ``aa_feature``, ``ca_prob``, and optionally ``interpolate_confidence``.
-
-    Raises:
-        ValueError: If the .pt file for *curr_pdb_id* does not exist.
-    """
-
+    """Load a pre-processed EM detection ``.pt`` file and return sampled EM features."""
     if not os.path.exists(em_file):
         em_file = em_file.replace("emd_", "")
     if not os.path.exists(em_file):
@@ -196,7 +292,6 @@ def make_em_features(
     n_supportpoints: int,
 ) -> FeatureDict:
     """Sample support points from *mrc* and build a feature dictionary."""
-
     if n_supportpoints == -1 or mrc.ca_data.size(0) <= n_supportpoints:
         support_points = mrc.ca_data
         mask = slice(None)
@@ -252,17 +347,7 @@ def crop_cryoem_map(
     ca_prob: torch.Tensor,
     aa_feature: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Crop support points to the neighbourhood of ground-truth CA atoms.
-
-    Points within ``CROP_DISTANCE_THRESHOLD`` Å of any CA atom are kept.
-    If fewer than ``MIN_SUPPORT_POINTS`` remain, the first
-    ``MIN_SUPPORT_POINTS`` uncropped points are returned instead.  If more
-    than ``MAX_SUPPORT_POINTS`` remain, a random subset is selected.
-
-    Returns:
-        Tuple of (support_points, m_conf, cluster, ca_prob, aa_feature) after
-        cropping.
-    """
+    """Crop support points to the neighbourhood of ground-truth CA atoms."""
     logger.debug(
         f"support_points: {support_points.size()} | ca: {ca.size()} | preselect: {support_points.size(0)}",
     )
@@ -317,19 +402,14 @@ def crop_cryoem_map(
 
 
 # ---------------------------------------------------------------------------
-# Point-pair representation
+# Point-pair and point-residue pair representations
 # ---------------------------------------------------------------------------
 def get_pointpair(
     protein: FeatureDict,
     token_array,
     atom_array,
 ) -> FeatureDict:
-    """Build the point-pair representation and attach it to *protein*.
-
-    If ground-truth atom positions are available (``template_all_atom_positions``
-    key), the cryo-EM map is cropped to the neighbourhood of the centre atoms
-    before computing embeddings.
-    """
+    """Build the point-pair representation and attach it to *protein*."""
     ca = None
     if "template_all_atom_positions" in protein:
         centre_atom_indices = token_array.get_annotation("centre_atom_index")
@@ -378,16 +458,8 @@ def get_pointpair(
     return protein
 
 
-# ---------------------------------------------------------------------------
-# Point-residue pair representation
-# ---------------------------------------------------------------------------
 def get_pointresiduepair(protein: FeatureDict) -> FeatureDict:
-    """Build the point-residue pair representation and attach it to *protein*.
-
-    Constructs an amino-acid confidence matrix ``A_conf`` (protein + DNA + RNA,
-    28 channels) from the cropped AA features and delegates to
-    :func:`pointResiduePairRepresentationEmbedding`.
-    """
+    """Build the point-residue pair representation and attach it to *protein*."""
     Q = protein["em_support_points"]
     p = int(protein["em_nsup"][0])
     resi = protein["seq_mask"].size(0)

@@ -19,15 +19,12 @@ import torch
 from biotite.structure.io import pdbx
 
 from cryozeta.configs.configs_inference import inference_configs
+from cryozeta.data.utils import format_support_points_cif, write_support_points_cif
 from cryozeta.em.utils import write_coords_to_pdb
 from cryozeta.runner import combine, inference as inference_runner, inference_detection
 from cryozeta.runner.prepare_jobs import Job, JobRuntimeStatus
 from cryozeta.runner.prepare_json_ui import _Handler, _Server
-from cryozeta.runner.prepare_results import (
-    format_support_points_cif,
-    parse_pdb_coords,
-    write_support_points_cif,
-)
+from cryozeta.runner.prepare_results import parse_pdb_coords
 
 
 class FakeJobs:

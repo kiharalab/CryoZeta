@@ -23,6 +23,7 @@ import torch
 import typer
 from loguru import logger
 
+from cryozeta.data.utils import write_support_points_cif
 from cryozeta.em import (
     MapObject,
     crop_mrc,
@@ -36,7 +37,6 @@ from cryozeta.em import (
     write_coords_to_pdb,
 )
 from cryozeta.em.utils import _meanshiftpp_gpu_fallback
-from cryozeta.runner.prepare_results import write_support_points_cif
 from cryozeta.utils.device import require_sm80
 from cryozeta.utils.paths import (
     resolve_asset_path,

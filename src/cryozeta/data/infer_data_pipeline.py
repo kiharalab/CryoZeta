@@ -16,6 +16,7 @@ import json
 import time
 import traceback
 import warnings
+from collections import defaultdict
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -27,7 +28,6 @@ from loguru import logger
 from torch.utils.data import DataLoader, Dataset, DistributedSampler
 
 from cryozeta.configs.configs_inference import DEFAULT_SUPPORT_POINT_RATIO
-from cryozeta.data.data_pipeline import DataPipeline
 from cryozeta.data.json_to_feature import SampleDictToFeatures
 from cryozeta.data.msa_featurizer import InferenceMSAFeaturizer
 from cryozeta.data.utils import data_type_transform, make_dummy_feature
@@ -35,6 +35,14 @@ from cryozeta.utils.distributed import DIST_WRAPPER
 from cryozeta.utils.paths import resolve_asset_path
 
 warnings.filterwarnings("ignore", module="biotite")
+
+
+def _get_label_entity_id_to_asym_id_int(atom_array: AtomArray) -> dict[str, set[int]]:
+    """Map each label_entity_id to its corresponding asym_id_int values."""
+    entity_to_asym_id: dict[str, set[int]] = defaultdict(set)
+    for atom in atom_array:
+        entity_to_asym_id[atom.label_entity_id].add(atom.asym_id_int)
+    return entity_to_asym_id
 
 
 def _dict_to_tensor(feature_dict: dict) -> dict:
@@ -181,7 +189,7 @@ class InferenceDataset(Dataset):
         t1 = time.time()
 
         # Msa features
-        entity_to_asym_id = DataPipeline.get_label_entity_id_to_asym_id_int(atom_array)
+        entity_to_asym_id = _get_label_entity_id_to_asym_id_int(atom_array)
         msa_features = (
             InferenceMSAFeaturizer.make_msa_feature(
                 bioassembly=single_sample_dict["sequences"],

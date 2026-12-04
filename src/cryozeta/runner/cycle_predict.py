@@ -388,7 +388,7 @@ def run_stage(
         fill_required_with_null=True,
     )
     # Sync the module-level configs_base dict so the data pipeline
-    # (data_transforms_em.PointPairRepresentationEmbedding) produces
+    # (em_features.PointPairRepresentationEmbedding) produces
     # features with the correct p_dim.
     configs_base["use_interpolation"] = configs.use_interpolation
     if not configs.use_interpolation:

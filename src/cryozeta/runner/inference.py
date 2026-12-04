@@ -32,6 +32,7 @@ from cryozeta.configs.configs_base import configs as configs_base
 from cryozeta.configs.configs_data import data_configs
 from cryozeta.configs.configs_inference import inference_configs
 from cryozeta.data.infer_data_pipeline import get_inference_dataloader
+from cryozeta.data.utils import write_support_points_cif
 from cryozeta.em import (
     MapObject,
     compute_keep_masks_for_predictions,
@@ -40,7 +41,6 @@ from cryozeta.em import (
 from cryozeta.em.mask import build_density_support_mask
 from cryozeta.model.cryozeta import CryoZeta
 from cryozeta.runner.dumper import DataDumper
-from cryozeta.runner.prepare_results import write_support_points_cif
 from cryozeta.utils.device import require_sm80, to_device
 from cryozeta.utils.distributed import DIST_WRAPPER
 from cryozeta.utils.paths import (
