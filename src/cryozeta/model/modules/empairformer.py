@@ -13,6 +13,7 @@
 # under GPLv3.
 
 # pylint: disable=C0114
+from collections.abc import Callable
 from functools import partial
 from typing import Any
 
@@ -1225,6 +1226,7 @@ class EMPairformerStack(nn.Module):
         _mask_trans: bool = True,
         _attn_chunk_size: int | None = None,
         _offload_inference: bool = False,
+        on_block_done: Callable[[int, int], None] | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """
         Args:
@@ -1265,10 +1267,18 @@ class EMPairformerStack(nn.Module):
         if not torch.is_grad_enabled():
             blocks_per_ckpt = None
 
-        s, z, pz, p = checkpoint_blocks(
-            blocks,
-            args=(s, z, pz, p),
-            blocks_per_ckpt=blocks_per_ckpt,
-        )
+        if on_block_done is not None and blocks_per_ckpt is None:
+            total_blocks = len(blocks)
+            state = (s, z, pz, p)
+            for block_idx, block in enumerate(blocks, start=1):
+                state = block(*state)
+                on_block_done(block_idx, total_blocks)
+            s, z, pz, p = state
+        else:
+            s, z, pz, p = checkpoint_blocks(
+                blocks,
+                args=(s, z, pz, p),
+                blocks_per_ckpt=blocks_per_ckpt,
+            )
 
         return s, z, pz, p

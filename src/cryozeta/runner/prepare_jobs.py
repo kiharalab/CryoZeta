@@ -13,7 +13,7 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from threading import Lock
+from threading import RLock
 
 
 @dataclass(frozen=True)
@@ -23,6 +23,25 @@ class Job:
     exit_file: Path
 
 
+@dataclass(frozen=True)
+class JobRuntimeStatus:
+    state: str
+    exit_code: int | None = None
+
+
+def read_exit_code(exit_file: Path) -> int | None:
+    try:
+        text = exit_file.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if not text:
+        return None
+    try:
+        return int(text)
+    except ValueError:
+        return None
+
+
 class HerdrJobs:
     def __init__(self, executable: str):
         self.executable = executable
@@ -30,7 +49,7 @@ class HerdrJobs:
         self.root = Path(self.directory.name)
         self.socket = self.root / "herdr.sock"
         self.process: subprocess.Popen | None = None
-        self.lock = Lock()
+        self.lock = RLock()
         self.env = {
             key: value
             for key, value in os.environ.items()
@@ -98,8 +117,10 @@ class HerdrJobs:
 
     def launch(self, name: str, args: list[str], log: Path) -> Job:
         self._start()
+        log.parent.mkdir(parents=True, exist_ok=True)
         script = self.root / f"{name}.sh"
         exit_file = self.root / f"{name}.exit"
+        exit_tmp = self.root / f".{name}.exit.tmp"
         restore_env = []
         for key in ("XDG_CONFIG_HOME", "XDG_STATE_HOME"):
             if key in os.environ:
@@ -110,10 +131,14 @@ class HerdrJobs:
             "\n".join(
                 [
                     *restore_env,
+                    'export CRYOZETA_PROGRESS="${CRYOZETA_PROGRESS:-1}"',
                     "set -o pipefail",
                     f"{shlex.join(args)} 2>&1 | tee -- {shlex.quote(str(log))}",
                     "code=$?",
-                    f'printf "%s\\n" "$code" > {shlex.quote(str(exit_file))}',
+                    (
+                        f'printf "%s\\n" "$code" > {shlex.quote(str(exit_tmp))}'
+                        f" && mv -f -- {shlex.quote(str(exit_tmp))} {shlex.quote(str(exit_file))}"
+                    ),
                     'exit "$code"',
                     "",
                 ]
@@ -134,26 +159,52 @@ class HerdrJobs:
         workspace = json.loads(result.stdout)["result"]["workspace"]["workspace_id"]
         return Job(workspace, log, exit_file)
 
+    def _workspace_active(self, workspace: str) -> bool:
+        with self.lock:
+            proc = self.process
+            if proc is None or proc.poll() is not None:
+                return False
+        if not self.socket.is_socket():
+            return False
+        try:
+            result = self._run("workspace", "get", workspace, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        return result.returncode == 0
+
+    def status(self, job: Job) -> JobRuntimeStatus:
+        code = read_exit_code(job.exit_file)
+        if code is not None:
+            return JobRuntimeStatus("completed" if code == 0 else "failed", code)
+        if self._workspace_active(job.workspace):
+            return JobRuntimeStatus("running")
+        code = read_exit_code(job.exit_file)
+        if code is not None:
+            return JobRuntimeStatus("completed" if code == 0 else "failed", code)
+        return JobRuntimeStatus("interrupted")
+
     def running(self, job: Job) -> bool:
-        return (
-            not job.exit_file.exists()
-            and self._run("workspace", "get", job.workspace, check=False).returncode
-            == 0
-        )
+        return self.status(job).state == "running"
 
     def terminate(self, job: Job):
         if self.running(job):
-            self._run("workspace", "close", job.workspace)
+            result = self._run("workspace", "close", job.workspace, check=False)
+            if result.returncode != 0 and self.running(job):
+                raise subprocess.CalledProcessError(
+                    result.returncode, result.args, result.stdout, result.stderr
+                )
 
     def _stop_server(self):
-        if self.process is None or self.process.poll() is not None:
-            return
-        try:
-            self._run("server", "stop", check=False)
-            self.process.wait(timeout=4)
-        except subprocess.TimeoutExpired:
-            self.process.kill()
-            self.process.wait()
+        with self.lock:
+            proc = self.process
+            if proc is None or proc.poll() is not None:
+                return
+            try:
+                self._run("server", "stop", check=False)
+                proc.wait(timeout=4)
+            except (OSError, subprocess.TimeoutExpired):
+                proc.kill()
+                proc.wait()
 
     def close(self):
         try:

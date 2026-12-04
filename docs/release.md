@@ -9,10 +9,15 @@
 ```bash
 pixi install --locked -e ENV
 pixi run --locked -e ENV python -m pytest -q \
-    tests/test_pixi_env_selection.py tests/test_inference_kernel_options.py
+    tests/test_pixi_env_selection.py tests/test_inference_kernel_options.py \
+    tests/test_support_points.py tests/test_cycle_predict.py tests/test_prepare_jobs.py
 ```
 
 ## Build and verify the images
+
+The images serve the CryoZeta Web UI bundle under `src/cryozeta/runner/ui/dist/`.
+When the UI changes, update that bundle from a production build before opening
+the release PR. Check that the bundle contains `index.html` and its assets.
 
 Build all three variants using the commands in the [Apptainer guide](apptainer.md). Build x86-64 images on an x86-64 host and the ARM64 image on an ARM64 host. Record the TEASER++ revision used by each image alongside the CryoZeta commit and Pixi environment.
 
@@ -20,14 +25,17 @@ For each image, inspect the version and environment labels with `apptainer inspe
 
 ```bash
 apptainer run --nv --bind "$assets:/assets:ro" "$image" standard \
-    --output-dir "$PWD/smoke/standard"
+    --output-dir "$PWD/smoke/standard" --support-point-ratio 0.75
 apptainer run --nv --bind "$assets:/assets:ro" "$image" large \
-    --example 9nb5 --output-dir "$PWD/smoke/large"
+    --example 9nb5 --output-dir "$PWD/smoke/large" --support-point-ratio 0.75
 ```
 
 Confirm the standard run produced nonempty prediction CIFs and fitted scores, and the staged run produced a nonempty merged CIF. Check the logs for application failures.
 
-Run `apptainer run "$image" prepare-ui --port 8501` and open `http://127.0.0.1:8501` using the [GUI instructions](apptainer.md#prepare-input-in-a-browser). Import and download an example JSON. In the Launch dialog, skip all three stages and confirm the test job starts and its log reaches the browser.
+Run `apptainer run "$image" webui --port 8501` and open `http://127.0.0.1:8501` using the [GUI instructions](apptainer.md#cryozeta-web-ui). Import and download an example JSON. Launch the bundled example and confirm **Jobs** shows detection, trunk block
+counts, diffusion steps, fitting, export, and the live log. Once the job
+finishes, restart the preparation server and verify the completed job and
+its log are still accessible.
 
 Put the verified images in a dedicated artifact directory and create and verify their checksums there:
 

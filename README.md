@@ -1,6 +1,6 @@
 # CryoZeta
 
-[![Version](https://img.shields.io/badge/version-0.2.0-blue)](pyproject.toml)
+[![Version](https://img.shields.io/badge/version-0.3.0-blue)](pyproject.toml)
 [![Python](https://img.shields.io/badge/python-3.12-blue?logo=python)](https://python.org)
 [![CUDA](https://img.shields.io/badge/CUDA-13.2%20%7C%2012.8-green?logo=nvidia)](https://developer.nvidia.com/cuda-toolkit)
 [![pixi](https://img.shields.io/badge/pixi-0.84.2-blue?logo=pixi)](https://pixi.sh)
@@ -18,14 +18,15 @@ Kihara Lab EM server: https://em.kiharalab.org/algorithm/CryoZeta
 
 ## News
 
-### 2026-12-02 — CryoZeta 0.2.0
+### CryoZeta 0.3.0
 
-CryoZeta selects optimized CUDA kernels automatically. Confidence outputs are opt-in. The default setup supports x86-64 and ARM64, including NVIDIA DGX Spark.
+CryoZeta 0.3.0 adds a Web UI, automatically selects Triton kernels for
+eligible CUDA operations, and replaces the fixed 2,000-point cap with a
+configurable support-point ratio (default `0.9`).
 
-- **A100 80 GB** — 7LS5, **6,966 tokens**, 2 h 53 min from map detection to export.
-- **RTX A6000 48 GB** — 9PHF, **5,250 tokens**, 3 h 46 min from feature generation to export with cached detection results.
-
-Both runs used one GPU and precomputed MSAs. Timings exclude MSA preparation.
+**Largest tested assembly on NVIDIA A100 PCIe 80 GB:** 6VQ9 completed in
+about **1 h 45 min** from map detection to CIF export with **5,566 tokens**
+and **4,618 support points**. MSA preparation was excluded.
 
 ### 2026-04-22 — Apptainer packaging
 
@@ -156,8 +157,17 @@ confidence outputs or help migrating an older command, see the
 
 ## Usage
 
-The browser-based input editor supports JSON import and export, launching a
-prediction, and following its logs. See the [native and Apptainer GUI instructions](docs/apptainer.md#prepare-input-in-a-browser).
+### Web UI
+
+```bash
+pixi run --locked webui --workspace-dir /path/to/workspace
+```
+
+`--workspace-dir` defaults to the current directory; the server writes each
+job's `<input_name>.json` and outputs under `<workspace>/outputs/<job_id>/`.
+Open <http://127.0.0.1:8501> to preview density maps, run predictions, track
+jobs, and inspect fitted structures in Mol\*. For LAN access and container
+commands, see the [Web UI guide](docs/apptainer.md#cryozeta-web-ui).
 
 ### Quick Start
 
@@ -178,6 +188,22 @@ See [Density-Support Mask Filtering](#density-support-mask-filtering) below.
 After setup, `inference_demo.sh`, `large_inference_demo.sh`, and the
 `cryozeta-*` entry points can be run both inside the CryoZeta repository root
 and from outside it.
+
+### Adjust EM support points
+
+By default, inference targets 0.9 support points per model token, rounded
+down to at least one, and uses all available points if fewer were detected.
+Lower the ratio to reduce point-pair GPU memory. Staged inference applies
+the ratio to the token count and available points of each stage.
+
+```bash
+bash /path/to/CryoZeta/inference_demo.sh --support-point-ratio 0.75
+bash /path/to/CryoZeta/large_inference_demo.sh --example 9nb5 --support-point-ratio 0.75
+```
+
+In the Web UI, set **Support Point Ratio** in **Run Configuration**. See the
+[inference settings guide](docs/inference-kernels.md#em-support-points)
+for all interfaces.
 
 ### Large Structure Inference
 

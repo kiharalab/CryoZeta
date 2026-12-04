@@ -14,12 +14,24 @@ map-fit score. To include confidence outputs, set
 
 ## EM support points
 
-Inference targets `max(1, floor(N_token × 0.9))` support points and uses all
-available detection points if fewer are present. Staged inference calculates
-the target from each stage’s token count and samples from the points available
-to that stage. Set `--support_point_ratio` on either Python CLI or
-`--support-point-ratio` on either demo launcher to change the ratio. Point-pair
-storage grows quadratically with the selected point count.
+CryoZeta 0.3.0 replaces the fixed 2,000-point cap with a target of
+`max(1, floor(model_tokens × ratio))` support points. The default ratio is `0.9`.
+If fewer points are available, inference uses all available points. Staged
+inference uses each stage’s model token count and the points available to
+that stage. Use a finite positive ratio. Point-pair storage grows quadratically
+with the selected point count. Reducing the ratio changes the EM evidence
+available to the model.
+
+| Interface | Set the ratio |
+| --- | --- |
+| `cryozeta-inference` and `cryozeta-cycle-predict` | `--support_point_ratio 0.75` |
+| `inference_demo.sh` and `large_inference_demo.sh` | `--support-point-ratio 0.75` |
+| Apptainer `standard` and `large` | `--support-point-ratio 0.75` after the subcommand |
+| Web UI | **Run Configuration → Advanced Sampling & Stage Options → Support Point Ratio** |
+| Web UI API | Include `"support_point_ratio": 0.75` in the `config` object sent to `POST /api/launch`. Omitting the field uses the launcher default. |
+
+The ratio is a launch setting. The input JSON continues to describe the
+assemblies, density maps, and MSAs.
 
 ## Backend dispatch
 
@@ -31,7 +43,11 @@ project-owned Triton kernels, falling back to PyTorch for training, autograd,
 CPU, or unsupported inputs. Diffusion conditioning and denoising remain FP32
 with autocast disabled.
 
-## Upgrading to 0.2.0
+## Upgrading to 0.3.0
+
+Start the Web UI with `pixi run --locked webui` or `cryozeta-webui` in the
+active CryoZeta environment. This replaces `cryozeta-prepare ui`. Use the
+Apptainer `webui` subcommand in place of `prepare-ui`.
 
 Use a supported CUDA 12.8 or 13.2 environment. Remove legacy backend selector
 flags (`--use_cuequivariance_*`, `--use_opm_tilelang`,

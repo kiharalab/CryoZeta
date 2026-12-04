@@ -1,6 +1,6 @@
 [project]
 name = "cryozeta"
-version = "0.2.0"
+version = "0.3.0"
 description = "CryoZeta is a de novo macromolecular structure modeling tool that integrates cryo-EM density information with a diffusion-model-based structure prediction pipeline."
 readme = "README.md"
 authors = [
@@ -22,9 +22,10 @@ cryozeta-combine = "cryozeta.runner.combine:app"
 cryozeta-cycle-predict = "cryozeta.runner.cycle_predict:main"
 cryozeta-combine-stages = "cryozeta.runner.combine_stages:main"
 cryozeta-prepare = "cryozeta.runner.prepare_json:app"
+cryozeta-webui = "cryozeta.runner.prepare_json:webui_cli"
 
 [tool.setuptools.package-data]
-"cryozeta.runner" = ["ui/dist/index.html", "ui/dist/assets/*"]
+"cryozeta.runner" = ["ui/dist/index.html", "ui/dist/kihara-logo.ico", "ui/dist/assets/*"]
 "cryozeta.third_party.fpf" = [
     "LICENSE", "NOTICE", "*.md", "*.json", "third_party_licenses/*.txt",
     "opt_core/kernels/*.PROTENIX_LICENSE", "opt_core/kernels/*/NOTICE",
@@ -48,11 +49,11 @@ repository = "https://github.com/kiharalab/CryoZeta"
 scripts = ["env_setup.sh"]
 
 [tool.pixi.tasks]
+webui = "cryozeta-webui"
 download-assets = "python -c \"from huggingface_hub import snapshot_download; snapshot_download('KiharaLab/CryoZeta', repo_type='model', local_dir='assets', ignore_patterns=['apptainer/*'])\""
 clone-teaser = "test -d externals/TEASER-plusplus || (mkdir -p externals && git clone --depth 1 https://github.com/MIT-SPARK/TEASER-plusplus.git externals/TEASER-plusplus)"
 build-teaser = { cmd = "test -f externals/TEASER-plusplus/build/libteaser.so || (cmake -S externals/TEASER-plusplus -B externals/TEASER-plusplus/build -DCMAKE_BUILD_TYPE=Release -DBUILD_PYTHON_BINDINGS=ON -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF && cmake --build externals/TEASER-plusplus/build -j$(nproc))", depends-on = ["clone-teaser"] }
 setup = { cmd = "echo '==> Setup complete!'", depends-on = ["download-assets", "build-teaser"] }
-build-prepare-ui = { cmd = "npm ci && npm run build", cwd = "src/cryozeta/runner/ui" }
 
 
 [tool.pixi.dependencies]

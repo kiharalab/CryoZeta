@@ -36,7 +36,9 @@ from cryozeta.em import (
     write_coords_to_pdb,
 )
 from cryozeta.em.utils import _meanshiftpp_gpu_fallback
+from cryozeta.runner.prepare_results import write_support_points_cif
 from cryozeta.utils.paths import resolve_asset_path
+from cryozeta.utils.progress import ProgressTracker, emit_progress, progress_context
 from cryozeta.utils.torch_utils import require_sm80
 
 
@@ -78,6 +80,7 @@ class CryoEMInferenceConfig:
     no_dna_rna: bool = False
     interp_threshold: int = 3000
     detection_checkpoint_path: str | None = None
+    export_support_points: bool = False
 
 
 def interpolate_and_sample(sampled_indices, atom_label, num_steps=5, num_points=None):
@@ -299,6 +302,12 @@ def post_process(
         write_coords_to_pdb(
             c1p_coords, output_dir / f"{emdb_id}_C1P.pdb", atom_type="C1P"
         )
+    if config is not None and config.export_support_points:
+        write_support_points_cif(
+            output_dir / f"{emdb_id}_detected_support_points.cif",
+            [(ca_coords, "CA", "A"), (c1p_coords, "C1'", "B")],
+            entry_id=f"{emdb_id}_detected_support_points",
+        )
     main_atom_indices_int = main_atom_indices.to(torch.int64)
     main_atom_probs = main_atom_prob[
         main_atom_indices_int[:, 0],
@@ -372,6 +381,14 @@ class CryoEMInference:
 
         # Load models
         logger.info("Loading models...")
+        emit_progress(
+            "detection",
+            "Loading detection model",
+            0,
+            None,
+            "ROIs",
+            eta_seconds=None,
+        )
         self.detection_model = get_detection_model(
             load_pretrained=True,
             compile=config.compile,
@@ -444,6 +461,14 @@ class CryoEMInference:
                 f"[{emdb_id}] Output already exists at {output_pt_path}, skipping. "
                 "Use --overwrite to force."
             )
+            emit_progress(
+                "detection",
+                f"Atom detection cached ({emdb_id})",
+                1,
+                1,
+                "entries",
+                eta_seconds=0.0,
+            )
             return emdb_id
 
         logger.info(f"Running inference for {emdb_id}")
@@ -454,6 +479,14 @@ class CryoEMInference:
         logger.info(f"Using resolution for {emdb_id}: {resolution}")
 
         t0 = time.time()
+        emit_progress(
+            "detection",
+            f"Preprocessing EM map ({emdb_id})",
+            0,
+            None,
+            "ROIs",
+            eta_seconds=None,
+        )
         # Preprocess map
         emap, voxel_size, global_origin = self.preprocess_map(mrc_path, emdb_id)
 
@@ -486,6 +519,12 @@ class CryoEMInference:
             emap = emap.to(self.device, dtype=amp_dtype)  # (1, 1, D, H, W)
             spatial_mask = (emap > 0.0).squeeze(0).squeeze(0).cpu()  # (D, H, W)
 
+            detection_tracker = ProgressTracker(
+                "detection",
+                total=None,
+                unit="ROIs",
+                label=f"Detecting atoms ({emdb_id})",
+            )
             detection_output = sliding_window_inference(
                 input_map=emap,
                 output_num_channels=9 + 25,
@@ -494,6 +533,7 @@ class CryoEMInference:
                 model=self.detection_model,
                 device=self.device,
                 gaussian=True,
+                progress_tracker=detection_tracker,
             )
             del emap
 
@@ -572,6 +612,14 @@ class CryoEMInference:
             t3 = time.time()
 
             # Run post-processing
+            emit_progress(
+                "detection",
+                f"Post-processing detections ({emdb_id})",
+                detection_tracker.completed,
+                detection_tracker.total,
+                "ROIs",
+                eta_seconds=None,
+            )
             post_process(
                 maps_dict,
                 voxel_size,
@@ -583,6 +631,7 @@ class CryoEMInference:
                 disable_interpolation=disable_interpolation,
                 config=self.config,
             )
+            detection_tracker.finish(label=f"Atom detection complete ({emdb_id})")
 
             logger.info(f"Completed inference for {emdb_id}")
 
@@ -695,6 +744,11 @@ def run(
     overwrite: bool = typer.Option(
         False, "--overwrite/--no-overwrite", help="Overwrite existing output files"
     ),
+    export_support_points: bool = typer.Option(
+        False,
+        "--export-support-points/--no-export-support-points",
+        help="Also export detected support points as a visualization mmCIF file",
+    ),
 ):
     """Run cryo-EM inference on a single MRC file."""
 
@@ -720,6 +774,7 @@ def run(
         no_dna_rna=no_dna_rna,
         interp_threshold=interp_threshold,
         detection_checkpoint_path=checkpoint_path,
+        export_support_points=export_support_points,
     )
 
     input_path = Path(input_file)
@@ -765,6 +820,16 @@ def json_run(
     overwrite: bool = typer.Option(
         False, "--overwrite/--no-overwrite", help="Overwrite existing output files"
     ),
+    export_support_points: bool = typer.Option(
+        False,
+        "--export-support-points/--no-export-support-points",
+        help="Also export detected support points as a visualization mmCIF file",
+    ),
+    save_map_predictions: bool = typer.Option(
+        False,
+        "--save-map-predictions/--no-save-map-predictions",
+        help="Also save predicted probability maps as MRC files",
+    ),
 ):
     """Run cryo-EM inference on all entries in a JSON file.
 
@@ -786,6 +851,8 @@ def json_run(
         device=device,
         interp_threshold=interp_threshold,
         detection_checkpoint_path=checkpoint_path,
+        export_support_points=export_support_points,
+        save_map_predictions=save_map_predictions,
     )
     inference = CryoEMInference(config)
 
@@ -816,13 +883,15 @@ def json_run(
         inference.config.resolution = float(resolution)
         inference.config.contour_level = float(contour_level)
         logger.info(f"[batch {i + 1}/{len(data)}] Processing {em_map_path}")
+        entry_prefix = f"Entry {i + 1}/{len(data)}" if len(data) > 1 else ""
         try:
-            inference.run_inference(
-                mrc_path=Path(em_map_path),
-                output_dir=entry_output_path,
-                emdb_id=name,
-                overwrite=overwrite,
-            )
+            with progress_context(entry_prefix):
+                inference.run_inference(
+                    mrc_path=Path(em_map_path),
+                    output_dir=entry_output_path,
+                    emdb_id=name,
+                    overwrite=overwrite,
+                )
         except Exception as e:
             logger.error(f"[batch {i + 1}/{len(data)}] Failed on {em_map_path}: {e}")
 

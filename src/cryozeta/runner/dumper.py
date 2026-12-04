@@ -22,6 +22,7 @@ from loguru import logger
 
 from cryozeta.data.utils import save_structure_cif
 from cryozeta.utils.file_io import save_json
+from cryozeta.utils.progress import ProgressTracker
 from cryozeta.utils.torch_utils import round_values
 
 
@@ -204,14 +205,28 @@ class DataDumper:
                 range(len(fits)), key=fit_keys.__getitem__, reverse=True
             )
 
-        for result in [
+        coord_keys = (
             "coordinate",
             "coordinate_svd_0.8",
             "coordinate_svd_0.4",
             "coordinate_teaser",
             "coordinate_vesper",
             "coordinate_superimposed",
-        ]:
+        )
+        total_structures = sum(
+            int(pred_dict[key].shape[0])
+            for key in coord_keys
+            if key in pred_dict and pred_dict[key] is not None
+        )
+        tracker = ProgressTracker(
+            "export",
+            total=total_structures,
+            unit="structures",
+            label=f"Exporting structures ({pdb_id})",
+        )
+        tracker.start(completed=0)
+
+        for result in coord_keys:
             prediction_save_dir = os.path.join(
                 dump_dir, result.replace("coordinate", "predictions")
             )
@@ -230,6 +245,7 @@ class DataDumper:
                     else sorted_indices,
                     coord_type=_COORD_TYPE_MAP.get(result),
                     atom_masks=result_masks,
+                    progress_tracker=tracker,
                 )
             if result == "coordinate" and ranking_scores:
                 self._save_confidence(
@@ -239,6 +255,7 @@ class DataDumper:
                     sorted_indices=sorted_indices,
                     atom_masks=result_masks,
                 )
+        tracker.finish(label=f"Exported structures ({pdb_id})")
 
     def _save_structure(
         self,
@@ -251,6 +268,7 @@ class DataDumper:
         sorted_indices: list[int] | None = None,
         coord_type: str | None = None,
         atom_masks: list[np.ndarray] | None = None,
+        progress_tracker: ProgressTracker | None = None,
     ):
         assert atom_array is not None
         N_sample = pred_coordinates.shape[0]
@@ -267,6 +285,7 @@ class DataDumper:
             sorted_indices = list(range(N_sample))
 
         suffix = f"_{coord_type}" if coord_type else ""
+        kind = coord_type or "raw"
 
         for rank, idx in enumerate(sorted_indices):
             sample_coords = pred_coordinates[idx]
@@ -279,6 +298,14 @@ class DataDumper:
                         f"density-support mask, skipping structure dump "
                         f"(coord_type={coord_type or 'coordinate'})"
                     )
+                    if progress_tracker is not None:
+                        progress_tracker.advance(
+                            1,
+                            label=(
+                                f"Exporting {sample_name} "
+                                f"({kind} {rank + 1}/{len(sorted_indices)})"
+                            ),
+                        )
                     continue
                 keep_tensor = torch.from_numpy(keep_mask).to(sample_coords.device)
                 sample_coords = sample_coords[keep_tensor]
@@ -297,6 +324,14 @@ class DataDumper:
                     npz_dir, f"{npz_prefix}_sample_{rank}{suffix}.npz"
                 ),
             )
+            if progress_tracker is not None:
+                progress_tracker.advance(
+                    1,
+                    label=(
+                        f"Exporting {sample_name} "
+                        f"({kind} {rank + 1}/{len(sorted_indices)})"
+                    ),
+                )
 
     def _save_confidence(
         self,

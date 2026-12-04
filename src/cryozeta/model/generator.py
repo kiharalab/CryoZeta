@@ -20,6 +20,7 @@ import torch
 from tqdm import tqdm
 
 from cryozeta.model.utils import centre_random_augmentation
+from cryozeta.utils.progress import ProgressTracker, progress_enabled
 
 
 class InferenceNoiseScheduler:
@@ -174,17 +175,41 @@ def sample_diffusion(
                 )
 
     noise_steps = tuple(pairwise(noise_schedule))
+    n_steps = len(noise_steps)
+    if diffusion_chunk_size is None:
+        no_chunks = 1
+    else:
+        no_chunks = N_sample // diffusion_chunk_size + (
+            N_sample % diffusion_chunk_size != 0
+        )
+    emit_diff = (
+        progress_enabled()
+        and not torch.is_grad_enabled()
+        and not torch.compiler.is_compiling()
+    )
+    tracker = ProgressTracker(
+        "diffusion",
+        total=no_chunks * n_steps,
+        unit="steps",
+        label="Diffusion denoising",
+        enabled=emit_diff,
+    )
+    tracker.start(completed=0)
 
-    def _chunk_sample_diffusion(chunk_n_sample):
+    def _chunk_sample_diffusion(chunk_n_sample, chunk_idx=0, sample_start=0):
         x_l = noise_schedule[0] * torch.randn(
             size=(*batch_shape, chunk_n_sample, N_atom, 3), device=device, dtype=dtype
         )
 
-        for c_tau_last, c_tau in tqdm(
-            noise_steps,
-            desc="Diffusion denoising",
-            leave=False,
-            dynamic_ncols=True,
+        for step_idx, (c_tau_last, c_tau) in enumerate(
+            tqdm(
+                noise_steps,
+                desc="Diffusion denoising",
+                leave=False,
+                dynamic_ncols=True,
+                disable=emit_diff,
+            ),
+            start=1,
         ):
             x_l = (
                 centre_random_augmentation(
@@ -227,21 +252,40 @@ def sample_diffusion(
             dt = c_tau - t_hat
             x_l = x_noisy + step_scale_eta * dt[..., None, None] * delta
 
+            if emit_diff:
+                if no_chunks == 1:
+                    step_label = f"Diffusion step {step_idx}/{n_steps}"
+                elif chunk_n_sample == 1:
+                    step_label = (
+                        f"Diffusion sample {sample_start + 1}/{N_sample}, "
+                        f"step {step_idx}/{n_steps}"
+                    )
+                else:
+                    step_label = (
+                        f"Diffusion samples {sample_start + 1}-"
+                        f"{sample_start + chunk_n_sample}/{N_sample}, "
+                        f"step {step_idx}/{n_steps}"
+                    )
+                tracker.update(chunk_idx * n_steps + step_idx, label=step_label)
+
         return x_l
 
     if diffusion_chunk_size is None:
         return _chunk_sample_diffusion(N_sample)
 
     chunks = []
-    no_chunks = N_sample // diffusion_chunk_size + (
-        N_sample % diffusion_chunk_size != 0
-    )
     for i in tqdm(
         range(no_chunks),
         desc="Diffusion sample chunks",
         leave=False,
         dynamic_ncols=True,
+        disable=emit_diff,
     ):
-        chunk_n_sample = min(diffusion_chunk_size, N_sample - i * diffusion_chunk_size)
-        chunks.append(_chunk_sample_diffusion(chunk_n_sample))
+        sample_start = i * diffusion_chunk_size
+        chunk_n_sample = min(diffusion_chunk_size, N_sample - sample_start)
+        chunks.append(
+            _chunk_sample_diffusion(
+                chunk_n_sample, chunk_idx=i, sample_start=sample_start
+            )
+        )
     return torch.cat(chunks, dim=-3)

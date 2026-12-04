@@ -20,6 +20,8 @@ import shutil
 import pandas as pd
 import typer
 
+from cryozeta.utils.progress import ProgressTracker
+
 app = typer.Typer(help="Select best results from CryoZeta and CryoZeta-Interpolate")
 
 
@@ -44,6 +46,13 @@ def main(
     with open(input_json_path) as f:
         data = json.load(f)
     pdb_list = [item["name"] for item in data]
+    tracker = ProgressTracker(
+        "export",
+        total=len(pdb_list),
+        unit="entries",
+        label="Combining best structures",
+    )
+    tracker.start(completed=0)
 
     # for each pdb_id, select the best num_select results from the two models
     # combined, based on recall_ccmask_ca, and save the results to the output_dir
@@ -63,10 +72,13 @@ def main(
             typer.echo(
                 f"Skipping {pdb_id}: scores.csv not found in either model directory"
             )
+            tracker.advance(1, label=f"Skipped combine ({pdb_id})")
             continue
 
         df_scores = pd.read_csv(scores_path) if has_cryozeta else pd.DataFrame()
-        df_scores_interpolation = pd.read_csv(scores_interp_path) if has_interpolate else pd.DataFrame()
+        df_scores_interpolation = (
+            pd.read_csv(scores_interp_path) if has_interpolate else pd.DataFrame()
+        )
 
         results = []
         if has_cryozeta:
@@ -92,6 +104,7 @@ def main(
                         )
                     )
         if len(results) == 0:
+            tracker.advance(1, label=f"No scores to combine ({pdb_id})")
             continue
         results = sorted(results, key=lambda x: x[2], reverse=True)
         results = results[:num_select]
@@ -103,7 +116,9 @@ def main(
             else:
                 file_path = f"{interpolate_dir}/seed_{seeds}/predictions_{result[1]}/{pdb_id}_sample_{result[0]}.cif"
             shutil.copy(file_path, f"{combined_dir}/{pdb_id}_sample_{i}.cif")
+        tracker.advance(1, label=f"Combined {pdb_id}")
 
+    tracker.finish(label="Ensemble export complete")
     typer.echo(f"Ensemble selection completed. Results saved to {dump_dir}")
 
 

@@ -40,8 +40,10 @@ from cryozeta.em import (
 from cryozeta.em.mask import build_density_support_mask
 from cryozeta.model.cryozeta import CryoZeta
 from cryozeta.runner.dumper import DataDumper
+from cryozeta.runner.prepare_results import write_support_points_cif
 from cryozeta.utils.distributed import DIST_WRAPPER
 from cryozeta.utils.paths import resolve_asset_path
+from cryozeta.utils.progress import emit_progress, progress_context
 from cryozeta.utils.seed import seed_everything
 from cryozeta.utils.torch_utils import require_sm80, to_device
 
@@ -111,6 +113,14 @@ class InferenceRunner:
         if not os.path.exists(checkpoint_path):
             raise Exception(f"Given checkpoint path not exist [{checkpoint_path}]")
         self.print(f"Loading from {checkpoint_path}")
+        emit_progress(
+            "trunk",
+            f"Loading {self.stage_name} checkpoint",
+            0,
+            None,
+            "blocks",
+            eta_seconds=None,
+        )
 
         assert checkpoint_path.endswith(".safetensors"), (
             "Checkpoint must be a safetensors file"
@@ -161,6 +171,30 @@ class InferenceRunner:
     def print(self, msg: str):
         if DIST_WRAPPER.rank == 0:
             logger.info(msg)
+
+
+def _export_support_points_artifacts(
+    entry_stage_dir: str,
+    seed: int,
+    sample_name: str,
+    input_feature_dict: Mapping[str, Any],
+) -> None:
+    """Export actual selected and detected EM support points as safe mmCIF files."""
+    sp_dir = Path(entry_stage_dir) / f"seed_{seed}" / "support_points"
+    selected = input_feature_dict.get("em_support_points")
+    if selected is not None:
+        write_support_points_cif(
+            sp_dir / f"{sample_name}_selected_support_points.cif",
+            [(selected, "CA", "A")],
+            entry_id=f"{sample_name}_selected_support_points",
+        )
+    detected = input_feature_dict.get("all_support_points")
+    if detected is not None:
+        write_support_points_cif(
+            sp_dir / f"{sample_name}_detected_support_points.cif",
+            [(detected, "CA", "A")],
+            entry_id=f"{sample_name}_detected_support_points",
+        )
 
 
 def _has_interpolation_features(em_file_dir: str, sample_name: str) -> bool:
@@ -321,6 +355,15 @@ def main(configs: Any) -> None:
                         f"[Rank {DIST_WRAPPER.rank}] {sample_name}: skipping "
                         "CryoZeta-Interpolate (no interpolation features)"
                     )
+                    for stage in ("trunk", "diffusion", "fitting", "export"):
+                        emit_progress(
+                            stage,
+                            f"Skipped {runner.stage_name} ({sample_name}: no interpolation features)",
+                            1,
+                            1,
+                            "entries",
+                            eta_seconds=0.0,
+                        )
                     continue
 
                 data["input_feature_dict"]["atom_array"] = atom_array
@@ -352,6 +395,12 @@ def main(configs: Any) -> None:
                     f"N_atom {data['N_atom'].item()}, N_msa {data['N_msa'].item()}"
                 )
 
+                entry_prefix = (
+                    runner.stage_name
+                    if num_data <= 1 and len(configs.seeds) <= 1
+                    else f"{runner.stage_name} ({sample_name})"
+                )
+
                 # Skip if output already exists
                 predictions_dir = opjoin(entry_stage_dir, f"seed_{seed}", "predictions")
                 if not configs.overwrite and opexists(predictions_dir):
@@ -359,37 +408,63 @@ def main(configs: Any) -> None:
                         f"[Rank {DIST_WRAPPER.rank}] {sample_name} seed_{seed} "
                         "already exists, skipping. Use --overwrite true to force."
                     )
+                    with progress_context(entry_prefix):
+                        for stage in ("trunk", "diffusion", "fitting", "export"):
+                            emit_progress(
+                                stage,
+                                f"Cached predictions reused ({sample_name})",
+                                1,
+                                1,
+                                "entries",
+                                eta_seconds=0.0,
+                            )
                     continue
 
                 # Pass per-entry stage dir to the model for saved_data output
                 data["input_feature_dict"]["dump_dir"] = entry_stage_dir
 
-                prediction = runner.predict(data)
+                with progress_context(entry_prefix):
+                    prediction = runner.predict(data)
 
-                atom_masks = None
-                if mask_filter_helper is not None:
-                    atom_masks = {}
-                    for key, coordinates in prediction.items():
-                        if coordinates is None or not (
-                            key == "coordinate" or key.startswith("coordinate_")
-                        ):
-                            continue
-                        masks = mask_filter_helper.compute_atom_masks(
-                            sample_name=sample_name,
-                            pred_coordinates=coordinates,
-                            atom_array=atom_array,
+                    atom_masks = None
+                    if mask_filter_helper is not None:
+                        emit_progress(
+                            "export",
+                            f"Applying density-support mask ({sample_name})",
+                            0,
+                            None,
+                            "structures",
+                            eta_seconds=None,
                         )
-                        if masks is not None:
-                            atom_masks[key] = masks
+                        atom_masks = {}
+                        for key, coordinates in prediction.items():
+                            if coordinates is None or not (
+                                key == "coordinate" or key.startswith("coordinate_")
+                            ):
+                                continue
+                            masks = mask_filter_helper.compute_atom_masks(
+                                sample_name=sample_name,
+                                pred_coordinates=coordinates,
+                                atom_array=atom_array,
+                            )
+                            if masks is not None:
+                                atom_masks[key] = masks
 
-                runner.dumper.dump(
-                    pdb_id=sample_name,
-                    seed=seed,
-                    pred_dict=prediction,
-                    atom_array=atom_array,
-                    entity_poly_type=data["entity_poly_type"],
-                    atom_masks=atom_masks,
-                )
+                    runner.dumper.dump(
+                        pdb_id=sample_name,
+                        seed=seed,
+                        pred_dict=prediction,
+                        atom_array=atom_array,
+                        entity_poly_type=data["entity_poly_type"],
+                        atom_masks=atom_masks,
+                    )
+                    if getattr(configs, "export_support_points", False):
+                        _export_support_points_artifacts(
+                            entry_stage_dir=entry_stage_dir,
+                            seed=seed,
+                            sample_name=sample_name,
+                            input_feature_dict=data["input_feature_dict"],
+                        )
 
                 logger.info(
                     f"[Rank {DIST_WRAPPER.rank}] {data['sample_name']} succeeded.\nResults saved to {entry_stage_dir}"
