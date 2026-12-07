@@ -17,12 +17,12 @@ The pipeline automatically:
     single step can model several chains from distinct entities together
     (stage names: <base_name>_stage_1, _stage_2, ...)
   - Stores intermediate EM files in <dump_root>/em/
-  - Stores all AtomArray NPZ files in <dump_root>/atom_arrays/ (flat structure)
+  - Stores each invocation's AtomArray NPZ files in <dump_root>/atom_arrays/run-*/
 
 Output directory structure:
   <dump_root>/
     em/                  # Intermediate EM .pt files
-    atom_arrays/         # All AtomArray .npz files (flat, for easy access)
+    atom_arrays/run-*/   # AtomArray .npz files from one invocation
     stage_jsons/         # Generated stage JSON files
     stage_names.txt      # List of stage names for combine_stages.py
     <stage_name>/        # Per-stage output (CIF files, confidence JSON)
@@ -35,7 +35,7 @@ Registration methods (mutually exclusive via CLI flags):
   - TEASER++ (--teaser_only): Uses support points and descriptor-based correspondences
   - SVD (--svd_only): Uses predicted point-residue correspondences
   - VESPER (--vesper_only): Uses the original MRC map directly (requires --vesper_map_path and --vesper_contour_level)
-  - Auto (default): Compares TEASER++ and SVD, picks best by query recall
+  - Auto (default): Picks the highest query recall among available registrations
 
 For example, if base_json has:
   - Chain A with count=2, length=600
@@ -79,6 +79,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -310,7 +311,7 @@ def generate_stage_json(
 
 def build_arg_str(
     *,
-    seeds: str,
+    seeds: str | int,
     checkpoint: Path,
     dump_dir: Path,
     input_json: Path,
@@ -418,7 +419,7 @@ def get_stage_atomarray_npz(
         stage_name: Name of the stage
         seed: Random seed used
         sample_index: Sample index (0-based)
-        coord_type: Coordinate type suffix - None for base, "teaser", or "svd"
+        coord_type: Coordinate type suffix - None for base, "teaser", "svd", or "vesper"
     """
     suffix = f"_{coord_type}" if coord_type else ""
     return (
@@ -482,9 +483,9 @@ def compare_registration_methods(
     distance_threshold: float = 3.0,
     registration_method: str = "auto",
 ) -> tuple[str, Path, dict]:
-    """Compare TEASER++ and SVD registration methods and choose the best one.
+    """Choose the registered structure whose query recall is highest.
 
-    Uses query recall (percentage of support points covered) to rank methods.
+    Auto mode compares TEASER++, SVD, and any saved VESPER fallback pose.
 
     Args:
         atom_arrays_dir: Directory containing atom array NPZ files
@@ -493,7 +494,7 @@ def compare_registration_methods(
         sample_index: Sample index
         support_points: Reference EM support points for recall calculation
         distance_threshold: Distance threshold for recall calculation
-        registration_method: "auto" to compare both and pick best,
+        registration_method: "auto" to compare available registrations,
                              "teaser" or "svd" to use one only
 
     Returns:
@@ -537,6 +538,35 @@ def compare_registration_methods(
         metrics["best_method"] = "svd"
         metrics["best_recall"] = recall
         return "svd", svd_path, metrics
+
+    vesper_path = get_stage_atomarray_npz(
+        atom_arrays_dir=atom_arrays_dir,
+        stage_name=stage_name,
+        seed=seed,
+        sample_index=sample_index,
+        coord_type="vesper",
+    )
+    if vesper_path.is_file():
+        candidates = {
+            method: path
+            for method, path in (
+                ("teaser", teaser_path),
+                ("svd", svd_path),
+                ("vesper", vesper_path),
+            )
+            if path.is_file()
+        }
+        recalls = {
+            method: _score_npz(path, support_points, distance_threshold)
+            for method, path in candidates.items()
+        }
+        best_method = max(recalls, key=recalls.__getitem__)
+        metrics = {
+            f"{method}_query_recall": recalls.get(method)
+            for method in ("teaser", "svd", "vesper")
+        }
+        metrics.update(best_method=best_method, best_recall=recalls[best_method])
+        return best_method, candidates[best_method], metrics
 
     # Auto mode: compare both methods. A method may legitimately produce no
     # NPZ (e.g. TEASER++ finds too few correspondences on RNA-only stages),
@@ -667,7 +697,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--load_checkpoint_path", required=True)
     p.add_argument("--dump_root", default=str(_repo_root() / "output" / "cycle"))
     p.add_argument("--threshold", type=float, default=5.0)
-    p.add_argument("--seeds", default="101")
+    p.add_argument(
+        "--seeds", type=int, default=101, help="One integer seed for staged inference"
+    )
     p.add_argument("--sample.N_sample", dest="sample_N_sample", type=int, default=2)
     p.add_argument("--sample.N_step", dest="sample_N_step", type=int, default=20)
     p.add_argument("--model.N_cycle", dest="model_N_cycle", type=int, default=10)
@@ -823,9 +855,9 @@ def main() -> None:
     em_dir = dump_root / "em"
     em_dir.mkdir(parents=True, exist_ok=True)
 
-    # AtomArray NPZ files are stored in dump_root/atom_arrays/ (flat structure)
-    atom_arrays_dir = dump_root / "atom_arrays"
-    atom_arrays_dir.mkdir(parents=True, exist_ok=True)
+    atom_arrays_root = dump_root / "atom_arrays"
+    atom_arrays_root.mkdir(parents=True, exist_ok=True)
+    atom_arrays_dir = Path(tempfile.mkdtemp(prefix="run-", dir=atom_arrays_root))
 
     # Temporary stage JSONs stored in dump_root/stage_jsons/
     stage_json_dir = dump_root / "stage_jsons"
@@ -935,7 +967,29 @@ def main() -> None:
 
             best_npz_path = None
             best_recall = 0.0
-            for sample_index in range(args.sample_N_sample):
+            sample_indices = range(args.sample_N_sample)
+            has_vesper = registration_method == "auto" and any(
+                get_stage_atomarray_npz(
+                    atom_arrays_dir=atom_arrays_dir,
+                    stage_name=stage_name,
+                    seed=args.seeds,
+                    sample_index=sample_index,
+                    coord_type="vesper",
+                ).is_file()
+                for sample_index in sample_indices
+            )
+            for sample_index in sample_indices:
+                if has_vesper and not any(
+                    get_stage_atomarray_npz(
+                        atom_arrays_dir=atom_arrays_dir,
+                        stage_name=stage_name,
+                        seed=args.seeds,
+                        sample_index=sample_index,
+                        coord_type=method,
+                    ).is_file()
+                    for method in ("teaser", "svd", "vesper")
+                ):
+                    continue
                 _, npz_path, metrics = compare_registration_methods(
                     atom_arrays_dir=atom_arrays_dir,
                     stage_name=stage_name,
@@ -950,7 +1004,14 @@ def main() -> None:
                     best_npz_path = npz_path
 
             stage_npz_paths.append(best_npz_path)
-            if registration_method == "auto":
+            if has_vesper:
+                if best_npz_path is None:
+                    raise ValueError(f"Registration failed for stage {stage_name}")
+                logger.info(
+                    f"[Stage {stage_name}] Selected NPZ: {best_npz_path} "
+                    f"(recall: {best_recall:.4f})"
+                )
+            elif registration_method == "auto":
                 logger.info(f"[Stage {stage_name}] Registration method comparison:")
                 teaser_recall = metrics.get("teaser_query_recall")
                 if teaser_recall is None:

@@ -337,9 +337,13 @@ def test_diffusion_step_progress(monkeypatch, capsys):
     assert events[-1]["eta_seconds"] == 0.0
 
 
-@pytest.mark.parametrize("trigger_vesper", [False, True])
+@pytest.mark.parametrize(
+    ("trigger_vesper", "valid_vesper"),
+    [(False, True), (True, True), (True, False)],
+    ids=["point-fits", "vesper-fits", "vesper-no-poses"],
+)
 def test_fitting_progress_including_vesper_fallback(
-    monkeypatch, tmp_path, capsys, trigger_vesper
+    monkeypatch, tmp_path, capsys, trigger_vesper, valid_vesper
 ):
     model = CryoZeta.__new__(CryoZeta)
     nn.Module.__init__(model)
@@ -384,11 +388,20 @@ def test_fitting_progress_including_vesper_fallback(
         "FitModelPointsTeaser",
         lambda *a, **kw: (coords, recall_val, zeros, zeros),
     )
+    contours = []
+
+    def fit_vesper(**kwargs):
+        contours.append((kwargs["contour_level"], kwargs["contour_level_map"]))
+        recall = [0.8, 0.7] if valid_vesper else [float("nan")] * 2
+        return coords, recall, zeros, zeros
+
+    warnings = []
     monkeypatch.setattr(
-        cryozeta_mod,
-        "FitModelVESPER",
-        lambda *a, **kw: (coords, [0.8, 0.7], zeros, zeros),
+        cryozeta_mod.logger,
+        "warning",
+        lambda message, *args: warnings.append(message.format(*args)),
     )
+    monkeypatch.setattr(cryozeta_mod, "FitModelVESPER", fit_vesper)
     monkeypatch.setenv("CRYOZETA_PROGRESS", "1")
 
     atom_array = SimpleNamespace(
@@ -400,6 +413,7 @@ def test_fitting_progress_including_vesper_fallback(
         "atom_array": atom_array,
         "entity_poly_type": {},
         "pdb_id": "test_target",
+        "contour_level": 0.105,
         "sequences": [],
         "em_support_points": torch.zeros(2, 3),
         "all_support_points": torch.zeros(2, 3),
@@ -407,8 +421,22 @@ def test_fitting_progress_including_vesper_fallback(
     }
 
     with torch.no_grad():
-        model._main_inference_loop(features, N_cycle=1, inplace_safe=True)
+        result, _, _ = model.main_inference_loop(features, N_cycle=1, inplace_safe=True)
 
+    if valid_vesper:
+        assert "coordinate_superimposed" in result
+    else:
+        torch.testing.assert_close(result["coordinate"], coords)
+        assert "coordinate_superimposed" not in result
+        assert "superimposed_fits" not in result
+        assert warnings == [
+            "test_target: VESPER produced no registered pose. Keeping raw predictions."
+        ]
+        assert (tmp_path / "saved_data" / "scores.csv").read_text().splitlines() == [
+            "pdb_id,sample_idx,method,recall,ccc_mask,ccc_box,num_dist_over_4,recall_ccmask_ca"
+        ]
+
+    assert contours == ([(0.105, 0.105)] if trigger_vesper else [])
     events = _parse_progress_lines(capsys.readouterr().out)
     fit_events = [e for e in events if e["stage"] == "fitting"]
     expected_total = 4 if trigger_vesper else 3

@@ -701,7 +701,7 @@ def FitModelVESPER(
     map_path: str | None = None,
     resolution_map: float | None = None,
     contour_level_map: float | None = None,
-) -> torch.Tensor | None:
+) -> tuple[torch.Tensor, list[float], list[float], list[float]] | None:
     """
     Fit model points to EM map using VESPER alignment.
 
@@ -731,7 +731,8 @@ def FitModelVESPER(
         output_dir: Directory to save vanilla CIF files (optional)
 
     Returns:
-        Transformed all_atom coordinates [N_sample, N_atom, 3], or None if fitting failed
+        Fitted coordinates and per-sample recall, masked CCC and box CCC.
+        Failed samples retain their input coordinates and have NaN scores.
     """
     import copy
     import gzip
@@ -739,15 +740,15 @@ def FitModelVESPER(
     import shutil
     import tempfile
 
-    from vesper.api import run_vesper_fit
+    from vesper.api import fit
 
     from cryozeta.data.utils import save_atoms_to_cif
 
     score_map = MapScorer(map_path, resolution_map, contour_level_map)
     n_sample = all_atom.shape[0]
-    recall_score_list = [0] * n_sample
-    ccc_mask_list = [0] * n_sample
-    ccc_box_list = [0] * n_sample
+    recall_score_list = [float("nan")] * n_sample
+    ccc_mask_list = [float("nan")] * n_sample
+    ccc_box_list = [float("nan")] * n_sample
 
     device = all_atom.device
     dtype = all_atom.dtype
@@ -782,7 +783,18 @@ def FitModelVESPER(
         os.makedirs(vanilla_cif_dir, exist_ok=True)
         logger.info(f"Vanilla CIF files will be saved to: {vanilla_cif_dir}")
 
+    map_alias = None
     try:
+        if "," in map_path_resolved:
+            # VESPER's score-returning API parses commas as reference separators.
+            map_alias = tempfile.TemporaryDirectory(
+                prefix="cryozeta-vesper-",
+                dir="/tmp" if "," in tempfile.gettempdir() else None,
+            )
+            alias_path = os.path.join(map_alias.name, "reference.mrc")
+            os.symlink(os.path.abspath(map_path_resolved), alias_path)
+            map_path_resolved = alias_path
+
         for sample_idx in range(n_sample):
             logger.info(f"Sample {sample_idx}: ========== VESPER Fitting ==========")
 
@@ -827,19 +839,52 @@ def FitModelVESPER(
             # Run VESPER alignment
             try:
                 logger.info(f"Sample {sample_idx}: Running VESPER alignment...")
-                rotation, translation = run_vesper_fit(
-                    map_path=map_path_resolved,
-                    input_pdb=cif_path,
-                    contour_level=contour_level,
+                # The score-returning API exposes invalid searches even when the
+                # pose's rotation and translation are both finite.
+                (poses,) = fit(
+                    map_path_resolved,
+                    cif_path,
+                    ref_threshold=contour_level,
+                    target_threshold=0.01,
                     resolution=resolution,
-                    num_conformation=num_conformation,
+                    top_n=num_conformation,
                     gpu_id=gpu_id,
                     angle_spacing=angle_spacing,
                     voxel_spacing=voxel_spacing,
-                    gaussian_bandwidth=gaussian_bandwidth,
+                    bandwidth=gaussian_bandwidth,
                     num_threads=num_threads,
-                    only_best=True,
+                    mode="C",
+                    remove_duplicates=True,
                 )
+                if not poses:
+                    raise ValueError("no VESPER poses returned")
+                pose = poses[0]
+                if not np.isfinite([pose["score"], pose["fit_score"]]).all():
+                    raise ValueError("non-finite VESPER scores")
+                rotation, translation = pose["rotation"], pose["translation"]
+                if (
+                    not np.isfinite(rotation).all()
+                    or not np.isfinite(translation).all()
+                ):
+                    raise ValueError("non-finite VESPER transform")
+
+                # Score in the same coordinate precision used for the export.
+                fitted_coords = (
+                    all_atom_np[sample_idx] @ rotation.T + translation
+                ).astype(all_atom_np.dtype)
+                if not np.isfinite(fitted_coords).all():
+                    raise ValueError("non-finite fitted coordinates")
+                recall = calculate_query_recall(
+                    support_points.cpu().numpy(), fitted_coords, distance_threshold=3.0
+                )
+                ccc_mask, _, ccc_box, _ = score_map(fitted_coords, atom_array.element)
+                if not np.isfinite([recall, ccc_mask, ccc_box]).all():
+                    raise ValueError("non-finite VESPER fit metrics")
+
+                all_atom_fitted[sample_idx] = fitted_coords
+                recall_score_list[sample_idx] = recall
+                ccc_mask_list[sample_idx] = ccc_mask
+                ccc_box_list[sample_idx] = ccc_box
                 logger.info(f"Sample {sample_idx}: VESPER fitting succeeded")
 
                 # Log transformation details
@@ -856,22 +901,6 @@ def FitModelVESPER(
                 logger.info(
                     f"Sample {sample_idx}: Translation: [{translation[0]:.4f}, {translation[1]:.4f}, {translation[2]:.4f}]"
                 )
-
-                # Apply transformation to all atoms
-                all_atom_fitted[sample_idx] = (
-                    all_atom_np[sample_idx] @ rotation.T + translation
-                )
-
-                ref_points = support_points.cpu().numpy()
-                query_points = all_atom_fitted[sample_idx]
-                recall_score_list[sample_idx] = calculate_query_recall(
-                    ref_points, query_points, distance_threshold=3.0
-                )
-                ccc_mask, _, ccc_box, _ = score_map(
-                    all_atom_fitted[sample_idx], atom_array.element
-                )
-                ccc_mask_list[sample_idx] = ccc_mask
-                ccc_box_list[sample_idx] = ccc_box
 
                 # Log coordinate statistics before and after transformation
                 orig_coords = all_atom_np[sample_idx]
@@ -898,6 +927,8 @@ def FitModelVESPER(
                 # Keep original coordinates on failure
                 continue
     finally:
+        if map_alias is not None:
+            map_alias.cleanup()
         # Clean up temporary decompressed map file
         if temp_map_file and os.path.exists(temp_map_file):
             os.remove(temp_map_file)

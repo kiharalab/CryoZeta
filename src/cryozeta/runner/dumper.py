@@ -284,6 +284,9 @@ class DataDumper:
                     else sorted_indices,
                     coord_type=_COORD_TYPE_MAP.get(result),
                     atom_masks=result_masks,
+                    valid_samples=pred_dict.get("vesper_sample_valid")
+                    if result == "coordinate_vesper"
+                    else None,
                     progress_tracker=tracker,
                 )
             if result == "coordinate" and ranking_scores:
@@ -308,6 +311,7 @@ class DataDumper:
         coord_type: str | None = None,
         atom_masks: list[np.ndarray] | None = None,
         progress_tracker: ProgressTracker | None = None,
+        valid_samples: list[bool] | None = None,
     ):
         assert atom_array is not None
         N_sample = pred_coordinates.shape[0]
@@ -327,6 +331,10 @@ class DataDumper:
         kind = coord_type or "raw"
 
         for rank, idx in enumerate(sorted_indices):
+            if valid_samples is not None and not valid_samples[idx]:
+                if progress_tracker is not None:
+                    progress_tracker.advance(1)
+                continue
             sample_coords = pred_coordinates[idx]
             sample_atom_array = atom_array
             if atom_masks is not None:

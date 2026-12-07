@@ -1,13 +1,23 @@
-"""GPU-free unit tests for multi-chain stage packing in cycle_predict."""
+"""GPU-free tests for multi-chain staging and stage registration."""
 
 import json
+import sys
 from pathlib import Path
 
+import numpy as np
+import pytest
+import torch
+from biotite.structure import AtomArray
+
+from cryozeta.data.utils import save_atom_array_npz
+from cryozeta.runner import cycle_predict
 from cryozeta.runner.cycle_predict import (
     build_arg_str,
+    compare_registration_methods,
     extract_chains_sorted_by_length,
     generate_stage_json,
     get_sequence_length,
+    get_stage_atomarray_npz,
     pack_chains_into_stages,
 )
 
@@ -161,3 +171,136 @@ def test_generate_stage_json_writes_multiple_sequences(tmp_path):
         for chain_type in entry
     )
     assert data[0]["em_file"] == str(em_pt.resolve())
+
+
+@pytest.mark.parametrize(
+    ("positions", "selected"),
+    [
+        ({"vesper": 0}, "vesper"),
+        ({"teaser": 10, "svd": 0}, "svd"),
+        ({"teaser": 0, "svd": 0}, "teaser"),
+        ({"teaser": 0, "svd": 10, "vesper": 0}, "teaser"),
+        ({"teaser": 10, "svd": 10, "vesper": 0}, "vesper"),
+        ({}, None),
+    ],
+)
+def test_auto_registration_uses_best_query_recall(tmp_path, positions, selected):
+    kwargs = dict(
+        atom_arrays_dir=tmp_path, stage_name="target_stage_1", seed=101, sample_index=0
+    )
+    for method, x in positions.items():
+        arr = AtomArray(1)
+        arr.coord = np.array([[x, 0, 0]], dtype=np.float32)
+        arr.atom_name = np.array(["C4'"])
+        path = get_stage_atomarray_npz(**kwargs, coord_type=method)
+        save_atom_array_npz(str(path), arr)
+
+    support = np.zeros((1, 3))
+    if selected is None:
+        with pytest.raises(SystemExit) as error:
+            compare_registration_methods(**kwargs, support_points=support)
+        assert error.value.code == 1
+    else:
+        method, path, metrics = compare_registration_methods(
+            **kwargs, support_points=support
+        )
+        assert method == selected
+        assert path == get_stage_atomarray_npz(**kwargs, coord_type=selected)
+        assert metrics["best_recall"] == 1.0
+
+
+def _run_registration_case(
+    tmp_path, monkeypatch, *, name="target", seed="101", stale=False
+):
+    em = tmp_path / "points.pt"
+    torch.save({"main_atom_coords": torch.zeros(1, 3)}, em)
+    base_json = _write_base_json(tmp_path, [_protein(2)], name)
+    entries = json.loads(base_json.read_text())
+    entries[0]["em_file"] = str(em)
+    base_json.write_text(json.dumps(entries))
+    output = tmp_path / "run"
+    stage = f"{name}_stage_1"
+    legacy_arrays = output / "atom_arrays"
+
+    def write_pose(directory, sample, method, xs):
+        arr = AtomArray(len(xs))
+        arr.coord = np.array([[x, 0, 0] for x in xs], dtype=np.float32)
+        arr.atom_name = np.array(["CA"] * len(xs))
+        path = get_stage_atomarray_npz(
+            atom_arrays_dir=directory,
+            stage_name=stage,
+            seed=101,
+            sample_index=sample,
+            coord_type=method,
+        )
+        save_atom_array_npz(str(path), arr)
+        return path
+
+    if stale:
+        legacy_arrays.mkdir(parents=True)
+        old_pose = write_pose(legacy_arrays, 1, "vesper", [0])
+
+    expected = []
+
+    def run_stage(*, atom_arrays_dir, **kwargs):
+        if stale:
+            expected.append(write_pose(atom_arrays_dir, 0, "teaser", [0, 10]))
+            write_pose(atom_arrays_dir, 1, "teaser", [10])
+        else:
+            expected.append(write_pose(atom_arrays_dir, 1, "vesper", [0]))
+
+    monkeypatch.setattr(cycle_predict, "run_stage", run_stage)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "cryozeta-cycle-predict",
+            "--base_json",
+            str(base_json),
+            "--load_checkpoint_path",
+            "unused",
+            "--dump_root",
+            str(output),
+            "--seeds",
+            seed,
+        ],
+    )
+    cycle_predict.main()
+    assert (output / "stage_npz_paths.txt").read_text().splitlines() == [
+        str(expected[0])
+    ]
+    if stale:
+        assert old_pose.is_file()
+        assert expected[0].parent != legacy_arrays
+
+
+def test_auto_stage_ignores_stale_vesper_npz(tmp_path, monkeypatch):
+    _run_registration_case(tmp_path, monkeypatch, stale=True)
+
+
+def test_auto_stage_accepts_literal_brackets_in_stage_name(tmp_path, monkeypatch):
+    _run_registration_case(tmp_path, monkeypatch, name="target[A]")
+
+
+def test_auto_stage_matches_zero_padded_seed_to_integer_filename(tmp_path, monkeypatch):
+    _run_registration_case(tmp_path, monkeypatch, seed="00101")
+
+
+def test_stage_cli_rejects_seed_list(monkeypatch, capsys):
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "cryozeta-cycle-predict",
+            "--base_json",
+            "input.json",
+            "--load_checkpoint_path",
+            "unused",
+            "--seeds",
+            "101,102",
+        ],
+    )
+    with pytest.raises(SystemExit) as exc:
+        cycle_predict.parse_args()
+    assert exc.value.code == 2
+    assert "--seeds: invalid int value" in capsys.readouterr().err

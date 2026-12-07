@@ -14,6 +14,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import functools
+import math
 import operator
 import os
 import time
@@ -620,12 +621,12 @@ class CryoZeta(nn.Module):
             all_pred_dict["coordinate_teaser"] = _cat(pred_dicts, "coordinate_teaser")
         if all(pred_dict["coordinate_vesper"] is not None for pred_dict in pred_dicts):
             all_pred_dict["coordinate_vesper"] = _cat(pred_dicts, "coordinate_vesper")
+            all_pred_dict["vesper_sample_valid"] = _list_join(
+                pred_dicts, "vesper_sample_valid"
+            )
         if all(
             pred_dict["coordinate_superimposed"] is not None for pred_dict in pred_dicts
         ):
-            all_pred_dict["coordinate_superimposed"] = _cat(
-                pred_dicts, "coordinate_superimposed"
-            )
             fits = []
             sample_offset = 0
             for pred_dict in pred_dicts:
@@ -634,7 +635,16 @@ class CryoZeta(nn.Module):
                     for fit in pred_dict["superimposed_fits"]
                 )
                 sample_offset += pred_dict["coordinate"].shape[0]
-            all_pred_dict["superimposed_fits"] = fits
+            if any(fit["method"] is not None for fit in fits):
+                all_pred_dict["coordinate_superimposed"] = _cat(
+                    pred_dicts, "coordinate_superimposed"
+                )
+                all_pred_dict["superimposed_fits"] = fits
+            else:
+                logger.warning(
+                    "{}: VESPER produced no registered pose. Keeping raw predictions.",
+                    input_feature_dict["pdb_id"],
+                )
 
         all_log_dict = simple_merge_dict_list(log_dicts)
         all_time_dict = simple_merge_dict_list(time_trackers)
@@ -912,19 +922,31 @@ class CryoZeta(nn.Module):
                 label="Model fitting (VESPER)",
                 total=(fit_tracker.total or 3) + 1,
             )
+            contour_level = input_feature_dict.get("contour_level")
+            if contour_level is None:
+                raise ValueError(f"VESPER requires a map contour level for {pdb_id}")
+            contour_level = float(contour_level)
+            if not math.isfinite(contour_level):
+                raise ValueError(
+                    f"VESPER requires a finite map contour level for {pdb_id}"
+                )
             try:
                 coords, recall, ccc_mask, ccc_box = FitModelVESPER(
                     all_atom=pred_dict["coordinate"],
                     atom_array=input_feature_dict["atom_array"],
                     entity_poly_type=input_feature_dict["entity_poly_type"],
                     pdb_id=pdb_id,
-                    contour_level=3,
+                    contour_level=contour_level,
                     support_points=input_feature_dict["all_support_points"],
                     map_path=input_feature_dict.get("map_path", None),
                     resolution_map=input_feature_dict.get("resolution", None),
-                    contour_level_map=input_feature_dict.get("contour_level", None),
+                    contour_level_map=contour_level,
                 )
-                fit_results["vesper"] = (coords, recall, ccc_mask, ccc_box)
+                if coords is not None:
+                    pred_dict["vesper_sample_valid"] = [
+                        math.isfinite(score) for score in recall
+                    ]
+                    fit_results["vesper"] = (coords, recall, ccc_mask, ccc_box)
             except Exception as e:
                 logger.error(f"Error in FitModelVESPER: {e}")
         fit_done = 4 if use_vesper else 3
@@ -937,6 +959,11 @@ class CryoZeta(nn.Module):
                 continue
             write_scores = method == "vesper" or sum(recall) > 0
             for sample_idx, penalty in enumerate(num_big_distances):
+                if (
+                    method == "vesper"
+                    and not pred_dict["vesper_sample_valid"][sample_idx]
+                ):
+                    continue
                 score = recall[sample_idx] + ccc_mask[sample_idx] - penalty
                 if coords is not None and (not use_vesper or method == "vesper"):
                     candidates.append((method, sample_idx, score))
