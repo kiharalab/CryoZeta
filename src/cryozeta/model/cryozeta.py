@@ -621,6 +621,9 @@ class CryoZeta(nn.Module):
             all_pred_dict["coordinate_teaser"] = _cat(pred_dicts, "coordinate_teaser")
         if all(pred_dict["coordinate_vesper"] is not None for pred_dict in pred_dicts):
             all_pred_dict["coordinate_vesper"] = _cat(pred_dicts, "coordinate_vesper")
+            all_pred_dict["vesper_sample_valid"] = _list_join(
+                pred_dicts, "vesper_sample_valid"
+            )
         if all(
             pred_dict["coordinate_superimposed"] is not None for pred_dict in pred_dicts
         ):
@@ -933,7 +936,11 @@ class CryoZeta(nn.Module):
                     resolution_map=input_feature_dict.get("resolution", None),
                     contour_level_map=contour_level,
                 )
-                fit_results["vesper"] = (coords, recall, ccc_mask, ccc_box)
+                if coords is not None:
+                    pred_dict["vesper_sample_valid"] = [
+                        math.isfinite(score) for score in recall
+                    ]
+                    fit_results["vesper"] = (coords, recall, ccc_mask, ccc_box)
             except Exception as e:
                 logger.error(f"Error in FitModelVESPER: {e}")
         fit_done = 4 if use_vesper else 3
@@ -946,6 +953,11 @@ class CryoZeta(nn.Module):
                 continue
             write_scores = method == "vesper" or sum(recall) > 0
             for sample_idx, penalty in enumerate(num_big_distances):
+                if (
+                    method == "vesper"
+                    and not pred_dict["vesper_sample_valid"][sample_idx]
+                ):
+                    continue
                 score = recall[sample_idx] + ccc_mask[sample_idx] - penalty
                 if coords is not None and (not use_vesper or method == "vesper"):
                     candidates.append((method, sample_idx, score))
