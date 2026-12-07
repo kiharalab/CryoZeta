@@ -94,3 +94,51 @@ def test_failed_vesper_sample_keeps_index_and_is_not_exported(
     assert [name for name in written if name.endswith("_vesper.npz")] == [
         "sample_seed_101_sample_1_vesper.npz"
     ]
+
+
+def test_vesper_reads_map_with_comma_in_path(monkeypatch, tmp_path):
+    from vesper.cli import validate_ref_args
+
+    reference = tmp_path / "map,version.mrc"
+    reference.write_bytes(b"reference map")
+    used_paths = []
+
+    def fit(map_path, _target, **kwargs):
+        used_paths.append(Path(map_path))
+        paths, _, _ = validate_ref_args(map_path)
+        (resolved,) = paths
+        assert Path(resolved).samefile(reference)
+        return [
+            [
+                dict(
+                    rotation=np.eye(3),
+                    translation=np.zeros(3),
+                    score=1.0,
+                    fit_score=1.0,
+                )
+            ]
+        ]
+
+    monkeypatch.setattr(api, "fit", fit)
+    monkeypatch.setattr(fitting, "MapScorer", lambda *_: lambda *_: (0.5, 0, 0.25, 0))
+    monkeypatch.setattr(
+        utils,
+        "save_atoms_to_cif",
+        lambda *, output_cif_file, **_: Path(output_cif_file).touch(),
+    )
+    coordinates = torch.zeros(1, 1, 3)
+    fitted, recall, ccc_mask, _ = fitting.FitModelVESPER(
+        coordinates,
+        SimpleNamespace(element=np.array(["C"])),
+        {},
+        "sample",
+        0.105,
+        output_dir=str(tmp_path),
+        support_points=torch.zeros(1, 3),
+        map_path=str(reference),
+    )
+    torch.testing.assert_close(fitted, coordinates)
+    assert (recall, ccc_mask) == ([1.0], [0.5])
+    (alias,) = used_paths
+    assert alias != reference and not alias.is_symlink()
+    assert reference.read_bytes() == b"reference map"

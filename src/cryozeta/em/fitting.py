@@ -783,7 +783,18 @@ def FitModelVESPER(
         os.makedirs(vanilla_cif_dir, exist_ok=True)
         logger.info(f"Vanilla CIF files will be saved to: {vanilla_cif_dir}")
 
+    map_alias = None
     try:
+        if "," in map_path_resolved:
+            # VESPER's score-returning API parses commas as reference separators.
+            map_alias = tempfile.TemporaryDirectory(
+                prefix="cryozeta-vesper-",
+                dir="/tmp" if "," in tempfile.gettempdir() else None,
+            )
+            alias_path = os.path.join(map_alias.name, "reference.mrc")
+            os.symlink(os.path.abspath(map_path_resolved), alias_path)
+            map_path_resolved = alias_path
+
         for sample_idx in range(n_sample):
             logger.info(f"Sample {sample_idx}: ========== VESPER Fitting ==========")
 
@@ -916,6 +927,8 @@ def FitModelVESPER(
                 # Keep original coordinates on failure
                 continue
     finally:
+        if map_alias is not None:
+            map_alias.cleanup()
         # Clean up temporary decompressed map file
         if temp_map_file and os.path.exists(temp_map_file):
             os.remove(temp_map_file)
