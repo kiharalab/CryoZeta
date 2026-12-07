@@ -384,11 +384,13 @@ def test_fitting_progress_including_vesper_fallback(
         "FitModelPointsTeaser",
         lambda *a, **kw: (coords, recall_val, zeros, zeros),
     )
-    monkeypatch.setattr(
-        cryozeta_mod,
-        "FitModelVESPER",
-        lambda *a, **kw: (coords, [0.8, 0.7], zeros, zeros),
-    )
+    contours = []
+
+    def fit_vesper(**kwargs):
+        contours.append((kwargs["contour_level"], kwargs["contour_level_map"]))
+        return coords, [0.8, 0.7], zeros, zeros
+
+    monkeypatch.setattr(cryozeta_mod, "FitModelVESPER", fit_vesper)
     monkeypatch.setenv("CRYOZETA_PROGRESS", "1")
 
     atom_array = SimpleNamespace(
@@ -400,6 +402,7 @@ def test_fitting_progress_including_vesper_fallback(
         "atom_array": atom_array,
         "entity_poly_type": {},
         "pdb_id": "test_target",
+        "contour_level": 0.105,
         "sequences": [],
         "em_support_points": torch.zeros(2, 3),
         "all_support_points": torch.zeros(2, 3),
@@ -409,6 +412,7 @@ def test_fitting_progress_including_vesper_fallback(
     with torch.no_grad():
         model._main_inference_loop(features, N_cycle=1, inplace_safe=True)
 
+    assert contours == ([(0.105, 0.105)] if trigger_vesper else [])
     events = _parse_progress_lines(capsys.readouterr().out)
     fit_events = [e for e in events if e["stage"] == "fitting"]
     expected_total = 4 if trigger_vesper else 3

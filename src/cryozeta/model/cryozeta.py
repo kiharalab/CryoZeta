@@ -14,6 +14,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import functools
+import math
 import operator
 import os
 import time
@@ -912,17 +913,25 @@ class CryoZeta(nn.Module):
                 label="Model fitting (VESPER)",
                 total=(fit_tracker.total or 3) + 1,
             )
+            contour_level = input_feature_dict.get("contour_level")
+            if contour_level is None:
+                raise ValueError(f"VESPER requires a map contour level for {pdb_id}")
+            contour_level = float(contour_level)
+            if not math.isfinite(contour_level):
+                raise ValueError(
+                    f"VESPER requires a finite map contour level for {pdb_id}"
+                )
             try:
                 coords, recall, ccc_mask, ccc_box = FitModelVESPER(
                     all_atom=pred_dict["coordinate"],
                     atom_array=input_feature_dict["atom_array"],
                     entity_poly_type=input_feature_dict["entity_poly_type"],
                     pdb_id=pdb_id,
-                    contour_level=3,
+                    contour_level=contour_level,
                     support_points=input_feature_dict["all_support_points"],
                     map_path=input_feature_dict.get("map_path", None),
                     resolution_map=input_feature_dict.get("resolution", None),
-                    contour_level_map=input_feature_dict.get("contour_level", None),
+                    contour_level_map=contour_level,
                 )
                 fit_results["vesper"] = (coords, recall, ccc_mask, ccc_box)
             except Exception as e:
