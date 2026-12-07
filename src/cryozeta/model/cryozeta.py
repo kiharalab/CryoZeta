@@ -627,9 +627,6 @@ class CryoZeta(nn.Module):
         if all(
             pred_dict["coordinate_superimposed"] is not None for pred_dict in pred_dicts
         ):
-            all_pred_dict["coordinate_superimposed"] = _cat(
-                pred_dicts, "coordinate_superimposed"
-            )
             fits = []
             sample_offset = 0
             for pred_dict in pred_dicts:
@@ -638,7 +635,16 @@ class CryoZeta(nn.Module):
                     for fit in pred_dict["superimposed_fits"]
                 )
                 sample_offset += pred_dict["coordinate"].shape[0]
-            all_pred_dict["superimposed_fits"] = fits
+            if any(fit["method"] is not None for fit in fits):
+                all_pred_dict["coordinate_superimposed"] = _cat(
+                    pred_dicts, "coordinate_superimposed"
+                )
+                all_pred_dict["superimposed_fits"] = fits
+            else:
+                logger.warning(
+                    "{}: VESPER produced no registered pose. Keeping raw predictions.",
+                    input_feature_dict["pdb_id"],
+                )
 
         all_log_dict = simple_merge_dict_list(log_dicts)
         all_time_dict = simple_merge_dict_list(time_trackers)
