@@ -17,12 +17,12 @@ The pipeline automatically:
     single step can model several chains from distinct entities together
     (stage names: <base_name>_stage_1, _stage_2, ...)
   - Stores intermediate EM files in <dump_root>/em/
-  - Stores all AtomArray NPZ files in <dump_root>/atom_arrays/ (flat structure)
+  - Stores each invocation's AtomArray NPZ files in <dump_root>/atom_arrays/run-*/
 
 Output directory structure:
   <dump_root>/
     em/                  # Intermediate EM .pt files
-    atom_arrays/         # All AtomArray .npz files (flat, for easy access)
+    atom_arrays/run-*/   # AtomArray .npz files from one invocation
     stage_jsons/         # Generated stage JSON files
     stage_names.txt      # List of stage names for combine_stages.py
     <stage_name>/        # Per-stage output (CIF files, confidence JSON)
@@ -35,7 +35,7 @@ Registration methods (mutually exclusive via CLI flags):
   - TEASER++ (--teaser_only): Uses support points and descriptor-based correspondences
   - SVD (--svd_only): Uses predicted point-residue correspondences
   - VESPER (--vesper_only): Uses the original MRC map directly (requires --vesper_map_path and --vesper_contour_level)
-  - Auto (default): Compares TEASER++ and SVD, picks best by query recall
+  - Auto (default): Picks the highest query recall among available registrations
 
 For example, if base_json has:
   - Chain A with count=2, length=600
@@ -79,6 +79,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -310,7 +311,7 @@ def generate_stage_json(
 
 def build_arg_str(
     *,
-    seeds: str,
+    seeds: str | int,
     checkpoint: Path,
     dump_dir: Path,
     input_json: Path,
@@ -696,7 +697,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--load_checkpoint_path", required=True)
     p.add_argument("--dump_root", default=str(_repo_root() / "output" / "cycle"))
     p.add_argument("--threshold", type=float, default=5.0)
-    p.add_argument("--seeds", default="101")
+    p.add_argument(
+        "--seeds", type=int, default=101, help="One integer seed for staged inference"
+    )
     p.add_argument("--sample.N_sample", dest="sample_N_sample", type=int, default=2)
     p.add_argument("--sample.N_step", dest="sample_N_step", type=int, default=20)
     p.add_argument("--model.N_cycle", dest="model_N_cycle", type=int, default=10)
@@ -852,9 +855,9 @@ def main() -> None:
     em_dir = dump_root / "em"
     em_dir.mkdir(parents=True, exist_ok=True)
 
-    # AtomArray NPZ files are stored in dump_root/atom_arrays/ (flat structure)
-    atom_arrays_dir = dump_root / "atom_arrays"
-    atom_arrays_dir.mkdir(parents=True, exist_ok=True)
+    atom_arrays_root = dump_root / "atom_arrays"
+    atom_arrays_root.mkdir(parents=True, exist_ok=True)
+    atom_arrays_dir = Path(tempfile.mkdtemp(prefix="run-", dir=atom_arrays_root))
 
     # Temporary stage JSONs stored in dump_root/stage_jsons/
     stage_json_dir = dump_root / "stage_jsons"
@@ -966,9 +969,14 @@ def main() -> None:
             best_recall = 0.0
             sample_indices = range(args.sample_N_sample)
             has_vesper = registration_method == "auto" and any(
-                atom_arrays_dir.glob(
-                    f"{stage_name}_seed_{args.seeds}_sample_*_vesper.npz"
-                )
+                get_stage_atomarray_npz(
+                    atom_arrays_dir=atom_arrays_dir,
+                    stage_name=stage_name,
+                    seed=args.seeds,
+                    sample_index=sample_index,
+                    coord_type="vesper",
+                ).is_file()
+                for sample_index in sample_indices
             )
             for sample_index in sample_indices:
                 if has_vesper and not any(
