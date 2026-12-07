@@ -1,13 +1,20 @@
-"""GPU-free unit tests for multi-chain stage packing in cycle_predict."""
+"""GPU-free tests for multi-chain staging and stage registration."""
 
 import json
 from pathlib import Path
 
+import numpy as np
+import pytest
+from biotite.structure import AtomArray
+
+from cryozeta.data.utils import save_atom_array_npz
 from cryozeta.runner.cycle_predict import (
     build_arg_str,
+    compare_registration_methods,
     extract_chains_sorted_by_length,
     generate_stage_json,
     get_sequence_length,
+    get_stage_atomarray_npz,
     pack_chains_into_stages,
 )
 
@@ -161,3 +168,39 @@ def test_generate_stage_json_writes_multiple_sequences(tmp_path):
         for chain_type in entry
     )
     assert data[0]["em_file"] == str(em_pt.resolve())
+
+
+@pytest.mark.parametrize(
+    ("positions", "selected"),
+    [
+        ({"vesper": 0}, "vesper"),
+        ({"teaser": 10, "svd": 0}, "svd"),
+        ({"teaser": 0, "svd": 0}, "teaser"),
+        ({"teaser": 0, "svd": 10, "vesper": 0}, "teaser"),
+        ({"teaser": 10, "svd": 10, "vesper": 0}, "vesper"),
+        ({}, None),
+    ],
+)
+def test_auto_registration_uses_best_query_recall(tmp_path, positions, selected):
+    kwargs = dict(
+        atom_arrays_dir=tmp_path, stage_name="target_stage_1", seed=101, sample_index=0
+    )
+    for method, x in positions.items():
+        arr = AtomArray(1)
+        arr.coord = np.array([[x, 0, 0]], dtype=np.float32)
+        arr.atom_name = np.array(["C4'"])
+        path = get_stage_atomarray_npz(**kwargs, coord_type=method)
+        save_atom_array_npz(str(path), arr)
+
+    support = np.zeros((1, 3))
+    if selected is None:
+        with pytest.raises(SystemExit) as error:
+            compare_registration_methods(**kwargs, support_points=support)
+        assert error.value.code == 1
+    else:
+        method, path, metrics = compare_registration_methods(
+            **kwargs, support_points=support
+        )
+        assert method == selected
+        assert path == get_stage_atomarray_npz(**kwargs, coord_type=selected)
+        assert metrics["best_recall"] == 1.0
