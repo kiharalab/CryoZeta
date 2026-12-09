@@ -21,6 +21,7 @@ from biotite.structure import AtomArray
 
 from cryozeta.configs.configs_inference import DEFAULT_SUPPORT_POINT_RATIO
 from cryozeta.data.atom_annotations import AddAtomArrayAnnot
+from cryozeta.data.ccd import clear_ccd_caches
 from cryozeta.data.em_features import (
     get_pointpair,
     get_pointresiduepair,
@@ -30,6 +31,7 @@ from cryozeta.data.em_features import (
 from cryozeta.data.featurizer import Featurizer
 from cryozeta.data.json_parser import add_entity_atom_array, remove_leaving_atoms
 from cryozeta.data.tokenizer import AtomArrayTokenizer, TokenArray
+from cryozeta.utils.host_memory import release_host_memory
 
 
 class SampleDictToFeatures:
@@ -320,6 +322,10 @@ class SampleDictToFeatures:
 
         featurizer = Featurizer(token_array, atom_array)
         feature_dict = featurizer.get_all_input_features()
+        # The CCD tables (about 1.7 GiB) are not needed after the atom-level
+        # features; drop them before the large EM pair features are built.
+        clear_ccd_caches()
+        release_host_memory()
         feature_dict["pdb_id"] = self.single_sample_dict["name"]
         map_path = self.single_sample_dict.get("map_path", None)
         feature_dict["map_path"] = map_path
