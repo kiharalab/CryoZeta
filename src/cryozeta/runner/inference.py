@@ -43,6 +43,7 @@ from cryozeta.model.cryozeta import CryoZeta
 from cryozeta.runner.dumper import DataDumper
 from cryozeta.utils.device import require_sm80, to_device
 from cryozeta.utils.distributed import DIST_WRAPPER
+from cryozeta.utils.host_memory import release_host_memory
 from cryozeta.utils.paths import (
     resolve_asset_path,
     resolve_entry_dir,
@@ -169,6 +170,9 @@ class InferenceRunner:
             prediction, _, _ = self.model(
                 input_feature_dict=data["input_feature_dict"],
             )
+        # The host copies of the offloaded weights were freed when the model
+        # reloaded them to the GPU; return that heap to the OS before dumping.
+        release_host_memory()
 
         return prediction
 
