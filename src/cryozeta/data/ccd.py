@@ -199,6 +199,23 @@ def get_all_ccd_code() -> list:
 _ccd_rdkit_mols: dict[str, Chem.Mol] = {}
 
 
+def clear_ccd_caches() -> None:
+    """Drop the in-memory CCD tables (components CIF, RDKit mols, per-code caches).
+
+    They hold about 1.7 GiB and are only needed during featurization. Every
+    accessor reloads its table lazily on the next call, with identical results.
+    """
+    global _ccd_rdkit_mols
+    for f in (
+        biotite_load_ccd_cif,
+        gemmi_load_ccd_cif,
+        get_component_atom_array,
+        get_ccd_ref_info,
+    ):
+        f.cache_clear()
+    _ccd_rdkit_mols = {}
+
+
 def get_component_rdkit_mol(ccd_code: str) -> Chem.Mol | None:
     """get rdkit mol by PDBeCCDUtils
     https://github.com/PDBeurope/ccdutils
