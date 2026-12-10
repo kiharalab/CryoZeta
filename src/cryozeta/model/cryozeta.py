@@ -85,7 +85,10 @@ def _count_protein_chain_breaks(ca_coordinate, sequences):
 
 
 def _cuda_host_unregister(ptr: int) -> None:
-    torch.cuda.cudart().cudaHostUnregister(ptr)
+    try:
+        torch.cuda.cudart().cudaHostUnregister(ptr)
+    except Exception:
+        pass
 
 
 class CryoZeta(nn.Module):
@@ -234,16 +237,19 @@ class CryoZeta(nn.Module):
         # Pageable allocation has exact-size RSS; pin_memory=True would round the
         # block up to a power of two in the caching host allocator and keep it.
         host = torch.empty_like(tensor, device="cpu")
+        storage = host.untyped_storage()
         ptr = host.data_ptr()
-        nbytes = host.untyped_storage().nbytes()
+        nbytes = storage.nbytes()
         if nbytes > 0:
             try:
                 err = int(torch.cuda.cudart().cudaHostRegister(ptr, nbytes, 0))
             except Exception:
                 err = -1
             if err == 0:
-                # Unregister before the storage is freed (runs on del).
-                weakref.finalize(host, _cuda_host_unregister, ptr)
+                # Bind to the underlying storage so views keep the registration alive,
+                # and skip atexit teardown when the CUDA runtime may already be unloading.
+                finalizer = weakref.finalize(storage, _cuda_host_unregister, ptr)
+                finalizer.atexit = False
         # Complete the device-to-host copy before handing the snapshot to recycling.
         return host.copy_(tensor)
 

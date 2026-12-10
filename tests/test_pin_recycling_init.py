@@ -23,3 +23,16 @@ def test_pin_recycling_init_snapshot_and_release():
     del a, b
     gc.collect()
     torch.cuda.synchronize()
+
+
+def test_pin_recycling_init_view_keeps_storage_pinned():
+    src = torch.randn(4096, 4096, device="cuda")
+    host = CryoZeta._pin_recycling_init(src)
+    view = host[:16]
+    del host
+    gc.collect()
+    assert view.is_pinned()
+    assert torch.equal(view.cuda(), src[:16])
+    del view
+    gc.collect()
+    torch.cuda.synchronize()
